@@ -22,6 +22,7 @@ export const COINS = [
   "TON",
   "SHIB",
   "DOT",
+  "PYTH",
 ] as const satisfies readonly CoinSymbol[];
 
 /** Each coin's id at CoinGecko, where current prices come from. */
@@ -46,6 +47,7 @@ export const COINGECKO_IDS: Record<CoinSymbol, string> = {
   TON: "the-open-network",
   SHIB: "shiba-inu",
   DOT: "polkadot",
+  PYTH: "pyth-network",
 };
 
 /** Traded until the admin picks others: the five largest coins that are not stablecoins. */

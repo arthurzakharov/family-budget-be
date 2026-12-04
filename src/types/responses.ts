@@ -160,7 +160,8 @@ export type CoinSymbol =
   | "LTC"
   | "TON"
   | "SHIB"
-  | "DOT";
+  | "DOT"
+  | "PYTH";
 
 /** The workspace's last fetched coin prices. */
 export type CoinPrices = {
