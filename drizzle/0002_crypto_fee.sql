@@ -1,0 +1,2 @@
+ALTER TABLE "crypto_transactions" ADD COLUMN "fee" numeric(38, 18) DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "crypto_transactions" ADD CONSTRAINT "crypto_transactions_fee_non_negative" CHECK ("crypto_transactions"."fee" >= 0);

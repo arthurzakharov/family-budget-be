@@ -15,6 +15,13 @@
       "when": 1794068524030,
       "tag": "0001_coin_prices",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796393680020,
+      "tag": "0002_crypto_fee",
+      "breakpoints": true
     }
   ]
 }

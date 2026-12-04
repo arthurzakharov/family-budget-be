@@ -200,10 +200,15 @@ export const cryptoTransactions = pgTable(
     type: cryptoTransactionType().notNull(),
     amount: numeric({ precision: 38, scale: 18, mode: "number" }).notNull(),
     price: numeric({ precision: 38, scale: 18, mode: "number" }).notNull(),
+    /** What the exchange charged for the trade, in euros; 0 when there was none. */
+    fee: numeric({ precision: 38, scale: 18, mode: "number" })
+      .notNull()
+      .default(0),
   },
   (table) => [
     check("crypto_transactions_amount_positive", sql`${table.amount} > 0`),
     check("crypto_transactions_price_positive", sql`${table.price} > 0`),
+    check("crypto_transactions_fee_non_negative", sql`${table.fee} >= 0`),
     index("crypto_transactions_workspace_id_date_idx").on(
       table.workspaceId,
       table.date,

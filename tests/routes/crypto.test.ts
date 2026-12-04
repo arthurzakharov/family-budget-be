@@ -90,6 +90,7 @@ describe("crypto transactions", () => {
       type: "buy",
       amount: 0.00012345,
       price: 91234.56,
+      fee: 0,
     });
     expect(await ws.viewer.json("GET", "/crypto/transactions")).toEqual([mine]);
     expect(
@@ -120,6 +121,8 @@ describe("crypto transactions", () => {
       [{ date: "" }, "errors.date"],
       [{ amount: -1 }, "errors.amount"],
       [{ price: 0 }, "errors.cryptoRate"],
+      [{ fee: -0.01 }, "errors.cryptoFee"],
+      [{ fee: "1" }, "errors.cryptoFee"],
     ];
     for (const [over, code] of cases) {
       const res = await ws.contributor.request(
@@ -130,6 +133,31 @@ describe("crypto transactions", () => {
       expect(res.status).toBe(400);
       expect(await codeOf(res)).toBe(code);
     }
+  });
+
+  test("a fee is optional, defaults to 0 and can be changed", async () => {
+    const ws = await setupWorkspace(db);
+    const withoutFee = await ws.contributor.json<CryptoTransaction>(
+      "POST",
+      "/crypto/transactions",
+      tx(ws.g1.id),
+      201,
+    );
+    const withFee = await ws.contributor.json<CryptoTransaction>(
+      "POST",
+      "/crypto/transactions",
+      tx(ws.g1.id, { fee: 1.25 }),
+      201,
+    );
+    const edited = await ws.contributor.json<CryptoTransaction>(
+      "PUT",
+      `/crypto/transactions/${withoutFee.id}`,
+      tx(ws.g1.id, { fee: 0.5 }),
+    );
+
+    expect(withoutFee.fee).toBe(0);
+    expect(withFee.fee).toBe(1.25);
+    expect(edited.fee).toBe(0.5);
   });
 
   test("an edited record keeps its coin even after the admin turns it off", async () => {

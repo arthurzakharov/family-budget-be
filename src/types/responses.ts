@@ -180,6 +180,8 @@ export type CryptoTransaction = GroupRecord & {
   amount: number;
   /** Price of one coin at that moment, in euros. */
   price: number;
+  /** What the exchange charged for the trade, in euros; 0 when there was none. */
+  fee: number;
 };
 
 export type CategoryKind = "expense" | "income";

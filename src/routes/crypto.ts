@@ -32,6 +32,8 @@ const transactionSchema = z.object({
   date: Schemas.date(),
   amount: Schemas.positiveDecimal("errors.amount"),
   price: Schemas.positiveDecimal("errors.cryptoRate"),
+  /** Optional; a trade without a fee is saved with 0. */
+  fee: Schemas.nonNegativeDecimal("errors.cryptoFee").default(0),
   userId: Schemas.recordUserId,
 });
 
@@ -44,6 +46,7 @@ const columns = {
   type: cryptoTransactions.type,
   amount: cryptoTransactions.amount,
   price: cryptoTransactions.price,
+  fee: cryptoTransactions.fee,
 };
 
 const NOT_FOUND = "errors.transactionNotFound";

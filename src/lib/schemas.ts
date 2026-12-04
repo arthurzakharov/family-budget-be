@@ -44,3 +44,7 @@ export const amountCents = z
 /** Positive, finite and within what `numeric(38, 18)` stores. */
 export const positiveDecimal = (error: string): z.ZodNumber =>
   z.number({ error }).positive({ error }).max(1e19, { error });
+
+/** Zero or positive, finite and within what `numeric(38, 18)` stores. */
+export const nonNegativeDecimal = (error: string): z.ZodNumber =>
+  z.number({ error }).min(0, { error }).max(1e19, { error });
