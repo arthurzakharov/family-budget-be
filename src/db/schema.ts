@@ -41,9 +41,16 @@ export const depositTransactionType = pgEnum("deposit_transaction_type", [
   "withdrawal",
 ]);
 
+/**
+ * buy / sell: coins traded for euros. receive / send: coins moved in from or
+ * out to another wallet. reward: coins earned for free (learn & earn, staking).
+ */
 export const cryptoTransactionType = pgEnum("crypto_transaction_type", [
   "buy",
   "sell",
+  "receive",
+  "send",
+  "reward",
 ]);
 
 /** Whether a category's entries bring money in or take it out. */
@@ -191,7 +198,7 @@ export const depositRates = pgTable(
   ],
 );
 
-/** A buy or sell of a coin; `price` is what one coin cost in euros. */
+/** Coins coming in or going out; `price` is what one coin was worth in euros that day. */
 export const cryptoTransactions = pgTable(
   "crypto_transactions",
   {
@@ -200,7 +207,7 @@ export const cryptoTransactions = pgTable(
     type: cryptoTransactionType().notNull(),
     amount: numeric({ precision: 38, scale: 18, mode: "number" }).notNull(),
     price: numeric({ precision: 38, scale: 18, mode: "number" }).notNull(),
-    /** What the exchange charged for the trade, in euros; 0 when there was none. */
+    /** What the exchange charged, in euros; 0 when there was none. */
     fee: numeric({ precision: 38, scale: 18, mode: "number" })
       .notNull()
       .default(0),

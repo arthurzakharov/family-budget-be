@@ -3,7 +3,11 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { PriceSource } from "@/api/coingecko";
 import type { Db } from "@/db/client";
-import { cryptoTransactions, workspaces } from "@/db/schema";
+import {
+  cryptoTransactionType,
+  cryptoTransactions,
+  workspaces,
+} from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
 import { COINS, enabledCoins } from "@/lib/coins";
@@ -28,11 +32,13 @@ const coinsSchema = z.object({
 const transactionSchema = z.object({
   groupId: Schemas.groupId,
   coin,
-  type: z.enum(["buy", "sell"], { error: "errors.cryptoType" }),
+  type: z.enum(cryptoTransactionType.enumValues, {
+    error: "errors.cryptoType",
+  }),
   date: Schemas.date(),
   amount: Schemas.positiveDecimal("errors.amount"),
   price: Schemas.positiveDecimal("errors.cryptoRate"),
-  /** Optional; a trade without a fee is saved with 0. */
+  /** Optional; a transaction without a fee is saved with 0. */
   fee: Schemas.nonNegativeDecimal("errors.cryptoFee").default(0),
   userId: Schemas.recordUserId,
 });
@@ -72,7 +78,7 @@ const toTransaction = (
 ) => row as CryptoTransaction;
 
 /**
- * Crypto buys and sells. Everyone reads the coins the workspace trades, only
+ * Crypto transactions (buys, sells, transfers and rewards). Everyone reads the coins the workspace trades, only
  * the admin changes them. Reading transactions is for everyone, changes need
  * a non-viewer; both only within the user's groups. Current prices are fetched
  * only on request (anyone may ask) and kept on the workspace, so everyone

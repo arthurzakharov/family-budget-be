@@ -171,17 +171,22 @@ export type CoinPrices = {
   fetchedAt: string | null;
 };
 
-export type CryptoTransactionType = "buy" | "sell";
+/**
+ * buy / sell: coins traded for euros. receive / send: coins moved in from or
+ * out to another wallet. reward: coins earned for free (learn & earn, staking).
+ */
+export type CryptoTransactionType =
+  "buy" | "sell" | "receive" | "send" | "reward";
 
-/** A buy or sell of a coin. */
+/** Coins coming in (buy, receive, reward) or going out (sell, send). */
 export type CryptoTransaction = GroupRecord & {
   coin: CoinSymbol;
   type: CryptoTransactionType;
-  /** How many coins were bought or sold. */
+  /** How many coins came in or went out. */
   amount: number;
-  /** Price of one coin at that moment, in euros. */
+  /** What one coin was worth at that moment, in euros. */
   price: number;
-  /** What the exchange charged for the trade, in euros; 0 when there was none. */
+  /** What the exchange charged, in euros; 0 when there was none. */
   fee: number;
 };
 

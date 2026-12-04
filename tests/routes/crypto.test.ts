@@ -111,6 +111,21 @@ describe("crypto transactions", () => {
     ).toBe("errors.group");
   });
 
+  test("saves transfers and rewards as well as trades", async () => {
+    const ws = await setupWorkspace(db);
+
+    const types = ["buy", "sell", "receive", "send", "reward"] as const;
+    for (const type of types) {
+      const res = await ws.contributor.request(
+        "POST",
+        "/crypto/transactions",
+        tx(ws.g1.id, { type }),
+      );
+      expect(res.status).toBe(201);
+      expect(((await res.json()) as CryptoTransaction).type).toBe(type);
+    }
+  });
+
   test("validates the body with translation keys", async () => {
     const ws = await setupWorkspace(db);
 
