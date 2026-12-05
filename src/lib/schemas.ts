@@ -48,3 +48,20 @@ export const positiveDecimal = (error: string): z.ZodNumber =>
 /** Zero or positive, finite and within what `numeric(38, 18)` stores. */
 export const nonNegativeDecimal = (error: string): z.ZodNumber =>
   z.number({ error }).min(0, { error }).max(1e19, { error });
+
+/** Where money came from or went to; the bank account unless given. */
+export const moneySource = z
+  .enum(["bank", "cash"], { error: "errors.moneySource" })
+  .default("bank");
+
+/** Free text on a record; empty unless given. */
+export const note = z
+  .string({ error: "errors.note" })
+  .trim()
+  .max(200, { error: "errors.note" })
+  .default("");
+
+/** A month as `YYYY-MM`. */
+export const month = z
+  .string({ error: "errors.month" })
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, { error: "errors.month" });

@@ -202,11 +202,64 @@ export type Category = {
   hidden: boolean;
 };
 
+/** Where money came from or went to: the bank account or cash. */
+export type MoneySource = "bank" | "cash";
+
 /** One expense or income; the category's kind gives the direction. */
 export type ExpenseEntry = GroupRecord & {
   categoryId: string;
   /** Positive, in euro cents. */
   amountCents: number;
+  source: MoneySource;
   /** Free text, e.g. "Dentist"; empty when not given. */
   note: string;
+  /** The planned payment that made this entry; `null` for entries added by hand. */
+  plannedPaymentId: string | null;
+  /** Made from a planned payment without a fixed amount, and nobody has confirmed the amount yet. */
+  needsConfirmation: boolean;
+};
+
+/** How often a planned payment repeats, in months. */
+export type IntervalMonths = 1 | 3 | 4 | 6 | 12;
+
+/**
+ * A payment that repeats every `intervalMonths` months from `startDate` until
+ * `endDate`. Each one that comes due becomes an expense entry.
+ */
+export type PlannedPayment = {
+  id: string;
+  /** The user who set it up; `null` once that user is deleted. */
+  userId: string | null;
+  groupId: string;
+  categoryId: string;
+  /** Positive, in euro cents; only an estimate unless `fixedAmount`. */
+  amountCents: number;
+  /** Whether every payment is this amount; otherwise each entry asks to confirm it. */
+  fixedAmount: boolean;
+  source: MoneySource;
+  note: string;
+  /** First payment, `YYYY-MM-DD`; later ones fall on the same day of the month (or the month's last day). */
+  startDate: string;
+  intervalMonths: IntervalMonths;
+  /** Last day a payment may fall on; `null` means "for ever". */
+  endDate: string | null;
+};
+
+/** A planned payment that has not come due yet. */
+export type UpcomingPayment = Pick<
+  PlannedPayment,
+  "groupId" | "categoryId" | "amountCents" | "fixedAmount" | "source" | "note"
+> & {
+  plannedPaymentId: string;
+  /** `YYYY-MM-DD` */
+  date: string;
+};
+
+/** How much a group wants to save in a month. */
+export type SavingsGoal = {
+  groupId: string;
+  /** `YYYY-MM` */
+  month: string;
+  /** Zero or positive, in euro cents. */
+  amountCents: number;
 };

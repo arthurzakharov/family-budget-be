@@ -16,7 +16,9 @@ import { requestLog } from "@/middleware/request-log";
 import { createAuthRoutes } from "@/routes/auth";
 import { createCryptoRoutes } from "@/routes/crypto";
 import { createDepositRoutes } from "@/routes/deposit";
+import { createBudgetRoutes } from "@/routes/budget";
 import { createExpenseRoutes } from "@/routes/expenses";
+import { createPlannedPaymentRoutes } from "@/routes/planned-payments";
 import { createGroupRoutes } from "@/routes/groups";
 import { createHealthRoutes } from "@/routes/health";
 import { createUserRoutes } from "@/routes/users";
@@ -78,7 +80,9 @@ export function createApp({
     .route("/", createGroupRoutes(db))
     .route("/", createDepositRoutes({ db, today }))
     .route("/", createCryptoRoutes({ db, prices, now }))
-    .route("/", createExpenseRoutes(db));
+    .route("/", createExpenseRoutes({ db, today }))
+    .route("/", createPlannedPaymentRoutes({ db, today }))
+    .route("/", createBudgetRoutes(db));
 }
 
 /** App type for the typed RPC client (`hc<AppType>`). */

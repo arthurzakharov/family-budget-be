@@ -10,6 +10,7 @@
  */
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   date,
   index,
@@ -21,6 +22,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
@@ -55,6 +57,9 @@ export const cryptoTransactionType = pgEnum("crypto_transaction_type", [
 
 /** Whether a category's entries bring money in or take it out. */
 export const categoryKind = pgEnum("category_kind", ["expense", "income"]);
+
+/** Where an entry's money came from or went to. */
+export const moneySource = pgEnum("money_source", ["bank", "cash"]);
 
 /** One household. Logging in finds the workspace by its (unique) email. */
 export const workspaces = pgTable("workspaces", {
@@ -241,9 +246,60 @@ export const expenseCategories = pgTable(
 );
 
 /**
+ * A payment that repeats every `intervalMonths` months from `startDate` (on
+ * that day of the month, or the month's last day when it is shorter) until
+ * `endDate`. Each one that comes due becomes an expense entry; `categoryId`
+ * works as in entries. Without `fixedAmount` the amount is only an estimate,
+ * and the entries it makes wait for someone to confirm their amount.
+ */
+export const plannedPayments = pgTable(
+  "planned_payments",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    workspaceId: uuid()
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: uuid().references(() => users.id, { onDelete: "set null" }),
+    groupId: uuid()
+      .notNull()
+      .references(() => groups.id, { onDelete: "restrict" }),
+    categoryId: varchar({ length: 64 }).notNull(),
+    amountCents: integer().notNull(),
+    fixedAmount: boolean().notNull(),
+    source: moneySource().notNull(),
+    note: varchar({ length: 200 }).notNull().default(""),
+    startDate: date({ mode: "string" }).notNull(),
+    intervalMonths: integer().notNull(),
+    /** Last day an entry may be made on; `null` means "for ever". */
+    endDate: date({ mode: "string" }),
+    /** Date of the latest entry made; `null` until the first comes due. */
+    lastDoneDate: date({ mode: "string" }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    check(
+      "planned_payments_amount_cents_positive",
+      sql`${table.amountCents} > 0`,
+    ),
+    check(
+      "planned_payments_interval_months",
+      sql`${table.intervalMonths} in (1, 3, 4, 6, 12)`,
+    ),
+    check(
+      "planned_payments_end_after_start",
+      sql`${table.endDate} is null or ${table.endDate} >= ${table.startDate}`,
+    ),
+    index("planned_payments_workspace_id_idx").on(table.workspaceId),
+  ],
+);
+
+/**
  * One expense or income. `categoryId` is a built-in category id (e.g.
  * `groceries`) or a custom category's uuid, so it has no foreign key;
- * the category's kind gives the direction.
+ * the category's kind gives the direction. Entries a planned payment made
+ * keep its id (one entry per payment and day); `needsConfirmation` marks
+ * those whose estimated amount nobody has confirmed yet.
  */
 export const expenseEntries = pgTable(
   "expense_entries",
@@ -251,7 +307,12 @@ export const expenseEntries = pgTable(
     ...recordColumns(),
     categoryId: varchar({ length: 64 }).notNull(),
     amountCents: integer().notNull(),
+    source: moneySource().notNull().default("bank"),
     note: varchar({ length: 200 }).notNull().default(""),
+    plannedPaymentId: uuid().references(() => plannedPayments.id, {
+      onDelete: "set null",
+    }),
+    needsConfirmation: boolean().notNull().default(false),
   },
   (table) => [
     check(
@@ -261,6 +322,51 @@ export const expenseEntries = pgTable(
     index("expense_entries_workspace_id_date_idx").on(
       table.workspaceId,
       table.date,
+    ),
+    uniqueIndex("expense_entries_planned_payment_id_date_idx").on(
+      table.plannedPaymentId,
+      table.date,
+    ),
+  ],
+);
+
+/** A planned payment's entry a user has closed in their notifications. */
+export const dismissedNotifications = pgTable(
+  "dismissed_notifications",
+  {
+    userId: uuid()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    entryId: uuid()
+      .notNull()
+      .references(() => expenseEntries.id, { onDelete: "cascade" }),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.entryId] })],
+);
+
+/**
+ * How much a group wants to save in a month (`YYYY-MM`). A month without its
+ * own goal keeps the latest earlier one.
+ */
+export const savingsGoals = pgTable(
+  "savings_goals",
+  {
+    workspaceId: uuid()
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    groupId: uuid()
+      .notNull()
+      .references(() => groups.id, { onDelete: "cascade" }),
+    month: varchar({ length: 7 }).notNull(),
+    amountCents: integer().notNull(),
+    userId: uuid().references(() => users.id, { onDelete: "set null" }),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.groupId, table.month] }),
+    check(
+      "savings_goals_amount_cents_non_negative",
+      sql`${table.amountCents} >= 0`,
     ),
   ],
 );

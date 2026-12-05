@@ -1,3 +1,7 @@
+import { eq } from "drizzle-orm";
+import type { Db } from "@/db/client";
+import { expenseCategories, workspaces } from "@/db/schema";
+import { ApiError } from "@/errors";
 import type { Category, CategoryKind } from "@/types/responses";
 
 /** Categories every workspace starts with. Their names are translations (`category.<id>`). */
@@ -44,4 +48,45 @@ export function allCategories({
     ...BUILT_IN_CATEGORIES.map((c) => ({ ...c, name: null })),
     ...custom.map(({ id, kind, name }) => ({ id, kind, name })),
   ].map((c) => ({ ...c, hidden: hidden.includes(c.id) }));
+}
+
+/** All of a workspace's categories, hidden ones too, to name the categories of old entries. */
+export async function workspaceCategories(
+  db: Db,
+  workspaceId: string,
+): Promise<Category[]> {
+  const [[workspace], custom] = await Promise.all([
+    db
+      .select({ hidden: workspaces.hiddenCategories })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId)),
+    db
+      .select({
+        id: expenseCategories.id,
+        kind: expenseCategories.kind,
+        name: expenseCategories.name,
+      })
+      .from(expenseCategories)
+      .where(eq(expenseCategories.workspaceId, workspaceId))
+      .orderBy(expenseCategories.createdAt, expenseCategories.id),
+  ]);
+  return allCategories({ custom, hidden: workspace!.hidden });
+}
+
+/**
+ * Throws 400 `errors.category` unless the category exists and is not hidden.
+ * When editing, the record's own category stays allowed even if the admin has
+ * hidden it since.
+ */
+export async function assertUsableCategory(
+  db: Db,
+  workspaceId: string,
+  categoryId: string,
+  existingCategoryId?: string,
+): Promise<void> {
+  const categories = await workspaceCategories(db, workspaceId);
+  const allowed = categories.some(
+    (c) => c.id === categoryId && (!c.hidden || c.id === existingCategoryId),
+  );
+  if (!allowed) throw new ApiError(400, "errors.category");
 }

@@ -5,7 +5,8 @@ import type { Db } from "@/db/client";
 import { expenseCategories, expenseEntries, workspaces } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
-import { allCategories } from "@/lib/categories";
+import { assertUsableCategory, workspaceCategories } from "@/lib/categories";
+import { makeDueEntries } from "@/lib/planned-payments";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
@@ -28,13 +29,12 @@ const entrySchema = z.object({
   categoryId: z.string({ error: "errors.category" }),
   date: Schemas.date(),
   amountCents: Schemas.amountCents,
-  note: z
-    .string({ error: "errors.note" })
-    .trim()
-    .max(200, { error: "errors.note" })
-    .default(""),
+  source: Schemas.moneySource,
+  note: Schemas.note,
   userId: Schemas.recordUserId,
 });
+
+const confirmSchema = z.object({ amountCents: Schemas.amountCents });
 
 const columns = {
   id: expenseEntries.id,
@@ -43,36 +43,29 @@ const columns = {
   date: expenseEntries.date,
   categoryId: expenseEntries.categoryId,
   amountCents: expenseEntries.amountCents,
+  source: expenseEntries.source,
   note: expenseEntries.note,
+  plannedPaymentId: expenseEntries.plannedPaymentId,
+  needsConfirmation: expenseEntries.needsConfirmation,
 };
 
 const NOT_FOUND = "errors.recordNotFound";
 
+type ExpenseRoutesParams = {
+  db: Db;
+  /** Today as `YYYY-MM-DD`: planned payments due by then become entries. */
+  today: () => string;
+};
+
 /**
- * Expenses and income. Everyone reads the categories, only the admin creates,
- * hides and shows them. Reading entries is for everyone, changes need a
- * non-viewer; both only within the user's groups.
+ * Expenses and income (the cash flow). Everyone reads the categories, only
+ * the admin creates, hides and shows them. Reading entries is for everyone,
+ * changes need a non-viewer; both only within the user's groups. Planned
+ * payments that have come due become entries before entries are read.
  */
-export function createExpenseRoutes(db: Db) {
-  /** All categories, hidden ones too, to name the categories of old entries. */
-  async function categoriesOf(workspaceId: string): Promise<Category[]> {
-    const [[workspace], custom] = await Promise.all([
-      db
-        .select({ hidden: workspaces.hiddenCategories })
-        .from(workspaces)
-        .where(eq(workspaces.id, workspaceId)),
-      db
-        .select({
-          id: expenseCategories.id,
-          kind: expenseCategories.kind,
-          name: expenseCategories.name,
-        })
-        .from(expenseCategories)
-        .where(eq(expenseCategories.workspaceId, workspaceId))
-        .orderBy(expenseCategories.createdAt, expenseCategories.id),
-    ]);
-    return allCategories({ custom, hidden: workspace!.hidden });
-  }
+export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
+  const categoriesOf = (workspaceId: string) =>
+    workspaceCategories(db, workspaceId);
 
   /**
    * Throws unless the category is visible and the group usable. When editing,
@@ -83,12 +76,12 @@ export function createExpenseRoutes(db: Db) {
     body: { categoryId: string; groupId: string },
     existingCategoryId?: string,
   ) {
-    const categories = await categoriesOf(user.workspaceId);
-    const allowed = categories.some(
-      (c) =>
-        c.id === body.categoryId && (!c.hidden || c.id === existingCategoryId),
+    await assertUsableCategory(
+      db,
+      user.workspaceId,
+      body.categoryId,
+      existingCategoryId,
     );
-    if (!allowed) throw new ApiError(400, "errors.category");
     await assertUsableGroup(db, user, body.groupId);
   }
 
@@ -154,15 +147,16 @@ export function createExpenseRoutes(db: Db) {
           return c.json<Category[]>(await categoriesOf(workspaceId));
         },
       )
-      .get("/expenses/entries", reader, async (c) =>
-        c.json<ExpenseEntry[]>(
+      .get("/expenses/entries", reader, async (c) => {
+        await makeDueEntries(db, c.var.user.workspaceId, today());
+        return c.json<ExpenseEntry[]>(
           await db
             .select(columns)
             .from(expenseEntries)
             .where(visibleTo(expenseEntries, c.var.user))
             .orderBy(expenseEntries.date, expenseEntries.createdAt),
-        ),
-      )
+        );
+      })
       .post(
         "/expenses/entries",
         editor,
@@ -190,9 +184,32 @@ export function createExpenseRoutes(db: Db) {
           await assertValid(user, body, existing.categoryId);
           // Keeps the user unless the admin picked another one.
           const owner = await chosenUserId(db, user, userId);
+          // Saving an entry confirms its amount.
           const [updated] = await db
             .update(expenseEntries)
-            .set({ ...body, ...(owner && { userId: owner }) })
+            .set({
+              ...body,
+              needsConfirmation: false,
+              ...(owner && { userId: owner }),
+            })
+            .where(eq(expenseEntries.id, existing.id))
+            .returning(columns);
+          return c.json<ExpenseEntry>(updated!);
+        },
+      )
+      // Confirms (or corrects) the amount of an entry a planned payment made.
+      .put(
+        "/expenses/entries/:id/confirm",
+        editor,
+        validate("json", confirmSchema),
+        async (c) => {
+          const existing = await findEntry(c.var.user, c.req.param("id"));
+          const [updated] = await db
+            .update(expenseEntries)
+            .set({
+              amountCents: c.req.valid("json").amountCents,
+              needsConfirmation: false,
+            })
             .where(eq(expenseEntries.id, existing.id))
             .returning(columns);
           return c.json<ExpenseEntry>(updated!);

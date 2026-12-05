@@ -142,7 +142,10 @@ describe("expense entries", () => {
       date: "2026-01-01",
       categoryId: "groceries",
       amountCents: 1234,
+      source: "bank",
       note: "Dentist",
+      plannedPaymentId: null,
+      needsConfirmation: false,
     });
     expect(await ws.viewer.json("GET", "/expenses/entries")).toEqual([mine]);
     expect(
