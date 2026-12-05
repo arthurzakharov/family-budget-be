@@ -45,9 +45,10 @@ export function occurrencesBetween(
   const last =
     schedule.endDate !== null && schedule.endDate < to ? schedule.endDate : to;
   const dates: string[] = [];
-  for (let n = 0; ; n++) {
-    const date = occurrence(schedule.startDate, schedule.intervalMonths, n);
-    if (date > last) return dates;
+  const nth = (n: number) =>
+    occurrence(schedule.startDate, schedule.intervalMonths, n);
+  for (let n = 0, date = nth(0); date <= last; date = nth(++n)) {
     if (date >= from) dates.push(date);
   }
+  return dates;
 }
