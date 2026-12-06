@@ -62,19 +62,20 @@ export const bankAccountId = z
 
 /**
  * Checks a body's `source` and `bankAccountId` together: bank money needs a
- * bank account (400 `errors.bankAccount`), cash never keeps one.
+ * bank account (400 `errors.bankAccount` at `path`), any other source never
+ * keeps one.
  */
 export function withBankAccount<
-  T extends { source: "bank" | "cash"; bankAccountId: string | null },
->(value: T, ctx: z.RefinementCtx<T>): T {
+  T extends { source: string; bankAccountId: string | null },
+>(value: T, ctx: z.RefinementCtx<unknown>, path = "bankAccountId"): T {
   if (value.source === "bank" && value.bankAccountId === null) {
     ctx.addIssue({
       code: "custom",
       message: "errors.bankAccount",
-      path: ["bankAccountId"],
+      path: [path],
     });
   }
-  return value.source === "cash" ? { ...value, bankAccountId: null } : value;
+  return value.source === "bank" ? value : { ...value, bankAccountId: null };
 }
 
 /** Free text on a record; empty unless given. */

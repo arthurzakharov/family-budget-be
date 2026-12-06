@@ -43,16 +43,24 @@ const entry = (groupId: string, over: object = {}) => ({
   ...over,
 });
 
+/** A transfer side: "cash", "crypto" or a bank account's id. */
+const side = (place: string) =>
+  place === "cash" || place === "crypto"
+    ? { side: place, accountId: null }
+    : { side: "bank", accountId: place };
+
 const transfer = (
   groupId: string,
-  fromAccountId: string | null,
-  toAccountId: string | null,
+  from: string,
+  to: string,
   over: object = {},
 ) => ({
   groupId,
   date: "2026-02-01",
-  fromAccountId,
-  toAccountId,
+  fromSide: side(from).side,
+  fromAccountId: side(from).accountId,
+  toSide: side(to).side,
+  toAccountId: side(to).accountId,
   amountCents: 50000,
   ...over,
 });
@@ -259,7 +267,9 @@ describe("bank transfers", () => {
       userId: ws.users.contributor.id,
       groupId: ws.g1.id,
       date: "2026-02-01",
+      fromSide: "bank",
       fromAccountId: ws.sparkasse.id,
+      toSide: "bank",
       toAccountId: ws.revolut.id,
       amountCents: 50000,
       note: "Pocket money",
@@ -287,13 +297,16 @@ describe("bank transfers", () => {
     const { sparkasse, revolut } = ws;
 
     const cases: [object, string][] = [
-      [{ toAccountId: sparkasse.id }, "errors.sameBankAccount"],
-      // Cash to cash moves nothing.
-      [{ fromAccountId: null, toAccountId: null }, "errors.sameBankAccount"],
+      [{ toAccountId: sparkasse.id }, "errors.sameTransferSide"],
+      // Cash to cash, or crypto to crypto, moves nothing.
       [
-        { fromAccountId: undefined, toAccountId: null },
-        "errors.sameBankAccount",
+        { fromSide: "cash", fromAccountId: null, toSide: "cash" },
+        "errors.sameTransferSide",
       ],
+      [{ fromSide: "crypto", toSide: "crypto" }, "errors.sameTransferSide"],
+      [{ fromSide: "card" }, "errors.transferSide"],
+      [{ fromAccountId: null }, "errors.bankAccount"],
+      [{ toAccountId: undefined }, "errors.bankAccount"],
       [{ fromAccountId: "nope" }, "errors.bankAccount"],
       [{ toAccountId: elsewhere.revolut.id }, "errors.bankAccount"],
       [{ amountCents: 0 }, "errors.amount"],
@@ -310,28 +323,57 @@ describe("bank transfers", () => {
     }
   });
 
-  test("cash withdrawals and deposits are transfers with cash on one side", async () => {
+  test("money moves between banks, cash and crypto in any direction", async () => {
     const ws = await withBanks();
 
     const withdrawal = await ws.contributor.json<BankTransfer>(
       "POST",
       "/expenses/transfers",
-      transfer(ws.g1.id, ws.sparkasse.id, null, { amountCents: 20000 }),
+      transfer(ws.g1.id, ws.sparkasse.id, "cash", { amountCents: 20000 }),
       201,
     );
+    const toCrypto = await ws.contributor.json<BankTransfer>(
+      "PUT",
+      `/expenses/transfers/${withdrawal.id}`,
+      transfer(ws.g1.id, ws.sparkasse.id, "crypto"),
+    );
+    const payout = await ws.contributor.json<BankTransfer>(
+      "PUT",
+      `/expenses/transfers/${withdrawal.id}`,
+      transfer(ws.g1.id, "crypto", "cash"),
+    );
+    // Only a bank side keeps its account, whatever the body says.
     const deposit = await ws.contributor.json<BankTransfer>(
       "PUT",
       `/expenses/transfers/${withdrawal.id}`,
-      transfer(ws.g1.id, null, ws.revolut.id),
+      transfer(ws.g1.id, "cash", ws.revolut.id, {
+        fromAccountId: ws.sparkasse.id,
+      }),
     );
 
     expect(withdrawal).toMatchObject({
+      fromSide: "bank",
       fromAccountId: ws.sparkasse.id,
+      toSide: "cash",
       toAccountId: null,
       amountCents: 20000,
     });
-    expect(deposit).toMatchObject({
+    expect(toCrypto).toMatchObject({
+      fromSide: "bank",
+      fromAccountId: ws.sparkasse.id,
+      toSide: "crypto",
+      toAccountId: null,
+    });
+    expect(payout).toMatchObject({
+      fromSide: "crypto",
       fromAccountId: null,
+      toSide: "cash",
+      toAccountId: null,
+    });
+    expect(deposit).toMatchObject({
+      fromSide: "cash",
+      fromAccountId: null,
+      toSide: "bank",
       toAccountId: ws.revolut.id,
     });
     // Only the bank side keeps its account from being deleted.

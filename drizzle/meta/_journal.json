@@ -50,6 +50,13 @@
       "when": 1796558905470,
       "tag": "0006_cash_transfers",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796570414729,
+      "tag": "0007_crypto_transfers",
+      "breakpoints": true
     }
   ]
 }

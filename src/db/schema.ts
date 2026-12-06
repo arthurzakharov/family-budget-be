@@ -61,6 +61,9 @@ export const categoryKind = pgEnum("category_kind", ["expense", "income"]);
 /** Where an entry's money came from or went to. */
 export const moneySource = pgEnum("money_source", ["bank", "cash"]);
 
+/** Where a transfer's money left from or arrived: a bank account, cash or crypto. */
+export const transferSide = pgEnum("transfer_side", ["bank", "cash", "crypto"]);
+
 /** One household. Logging in finds the workspace by its (unique) email. */
 export const workspaces = pgTable("workspaces", {
   id: uuid().primaryKey().defaultRandom(),
@@ -361,16 +364,20 @@ export const expenseEntries = pgTable(
 );
 
 /**
- * Money moved between the workspace's bank accounts and cash: from one
- * account to another, or a cash withdrawal or deposit, where `null` stands
- * for cash. It is neither income nor expense, so the cash flow totals leave
- * it out.
+ * Money moved between the workspace's bank accounts, cash and crypto: from
+ * one account to another, a cash withdrawal, money sent to crypto or paid out
+ * of it... A bank side names its account. It is neither income nor expense,
+ * so the cash flow totals leave it out.
  */
 export const bankTransfers = pgTable(
   "bank_transfers",
   {
     ...recordColumns(),
+    fromSide: transferSide().notNull(),
+    /** Set exactly when `fromSide` is the bank. */
     fromAccountId: bankAccountId(),
+    toSide: transferSide().notNull(),
+    /** Set exactly when `toSide` is the bank. */
     toAccountId: bankAccountId(),
     amountCents: integer().notNull(),
     note: varchar({ length: 200 }).notNull().default(""),
@@ -381,9 +388,16 @@ export const bankTransfers = pgTable(
       sql`${table.amountCents} > 0`,
     ),
     check(
-      "bank_transfers_different_accounts",
-      // Also keeps cash from moving to cash.
-      sql`${table.fromAccountId} is distinct from ${table.toAccountId}`,
+      "bank_transfers_from_account",
+      sql`(${table.fromSide} = 'bank') = (${table.fromAccountId} is not null)`,
+    ),
+    check(
+      "bank_transfers_to_account",
+      sql`(${table.toSide} = 'bank') = (${table.toAccountId} is not null)`,
+    ),
+    check(
+      "bank_transfers_different_sides",
+      sql`not (${table.fromSide} = ${table.toSide} and ${table.fromAccountId} is not distinct from ${table.toAccountId})`,
     ),
     index("bank_transfers_workspace_id_date_idx").on(
       table.workspaceId,

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import { bankAccounts, bankTransfers } from "@/db/schema";
+import { bankAccounts, bankTransfers, transferSide } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
 import { assertBankAccounts, usedBankAccounts } from "@/lib/bank-accounts";
@@ -16,20 +16,46 @@ import type { BankAccount, BankTransfer } from "@/types/responses";
 
 const accountSchema = z.object({ name: Schemas.name });
 
+const side = z.enum(transferSide.enumValues, {
+  error: "errors.transferSide",
+});
+
 const transferSchema = z
   .object({
     groupId: Schemas.groupId,
     date: Schemas.date(),
-    // `null` (or left out) stands for cash.
+    fromSide: side,
     fromAccountId: Schemas.bankAccountId,
+    toSide: side,
     toAccountId: Schemas.bankAccountId,
     amountCents: Schemas.amountCents,
     note: Schemas.note,
     userId: Schemas.recordUserId,
   })
-  .refine((t) => t.fromAccountId !== t.toAccountId, {
-    error: "errors.sameBankAccount",
-    path: ["toAccountId"],
+  .transform((t, ctx) => {
+    // A bank side needs its account; cash and crypto never keep one.
+    const from = Schemas.withBankAccount(
+      { source: t.fromSide, bankAccountId: t.fromAccountId },
+      ctx,
+      "fromAccountId",
+    );
+    const to = Schemas.withBankAccount(
+      { source: t.toSide, bankAccountId: t.toAccountId },
+      ctx,
+      "toAccountId",
+    );
+    if (from.source === to.source && from.bankAccountId === to.bankAccountId) {
+      ctx.addIssue({
+        code: "custom",
+        message: "errors.sameTransferSide",
+        path: ["toSide"],
+      });
+    }
+    return {
+      ...t,
+      fromAccountId: from.bankAccountId,
+      toAccountId: to.bankAccountId,
+    };
   });
 
 const transferColumns = {
@@ -37,7 +63,9 @@ const transferColumns = {
   userId: bankTransfers.userId,
   groupId: bankTransfers.groupId,
   date: bankTransfers.date,
+  fromSide: bankTransfers.fromSide,
   fromAccountId: bankTransfers.fromAccountId,
+  toSide: bankTransfers.toSide,
   toAccountId: bankTransfers.toAccountId,
   amountCents: bankTransfers.amountCents,
   note: bankTransfers.note,
@@ -47,7 +75,7 @@ const ACCOUNT_NOT_FOUND = "errors.bankAccountNotFound";
 const TRANSFER_NOT_FOUND = "errors.recordNotFound";
 
 /**
- * Bank accounts and the transfers between them and cash. Everyone reads the accounts,
+ * Bank accounts and the transfers between them, cash and crypto. Everyone reads the accounts,
  * only the admin adds, renames and deletes them; an account a record uses
  * cannot be deleted. Transfers work like other group records: everyone reads
  * them, non-viewers change them, both only within the user's groups.
