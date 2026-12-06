@@ -54,6 +54,29 @@ export const moneySource = z
   .enum(["bank", "cash"], { error: "errors.moneySource" })
   .default("bank");
 
+/** A bank account's id; required for bank money (see `withBankAccount`). */
+export const bankAccountId = z
+  .uuid({ error: "errors.bankAccount" })
+  .nullish()
+  .transform((value) => value ?? null);
+
+/**
+ * Checks a body's `source` and `bankAccountId` together: bank money needs a
+ * bank account (400 `errors.bankAccount`), cash never keeps one.
+ */
+export function withBankAccount<
+  T extends { source: "bank" | "cash"; bankAccountId: string | null },
+>(value: T, ctx: z.RefinementCtx<T>): T {
+  if (value.source === "bank" && value.bankAccountId === null) {
+    ctx.addIssue({
+      code: "custom",
+      message: "errors.bankAccount",
+      path: ["bankAccountId"],
+    });
+  }
+  return value.source === "cash" ? { ...value, bankAccountId: null } : value;
+}
+
 /** Free text on a record; empty unless given. */
 export const note = z
   .string({ error: "errors.note" })

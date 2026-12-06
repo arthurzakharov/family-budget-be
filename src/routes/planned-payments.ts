@@ -10,6 +10,7 @@ import {
 } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
+import { assertBankAccounts } from "@/lib/bank-accounts";
 import { assertUsableCategory } from "@/lib/categories";
 import { firstOpenDate, makeDueEntries } from "@/lib/planned-payments";
 import { visibleRecord, visibleTo } from "@/lib/records";
@@ -32,6 +33,7 @@ const paymentSchema = z
     amountCents: Schemas.amountCents,
     fixedAmount: z.boolean({ error: "errors.fixedAmount" }),
     source: Schemas.moneySource,
+    bankAccountId: Schemas.bankAccountId,
     note: Schemas.note,
     startDate: Schemas.date(),
     intervalMonths: z.union(
@@ -46,7 +48,8 @@ const paymentSchema = z
   .refine((p) => p.endDate === null || p.endDate >= p.startDate, {
     error: "errors.endDate",
     path: ["endDate"],
-  });
+  })
+  .transform(Schemas.withBankAccount);
 
 const upcomingQuery = z.object({
   from: Schemas.date(),
@@ -67,6 +70,7 @@ const columns = {
   amountCents: plannedPayments.amountCents,
   fixedAmount: plannedPayments.fixedAmount,
   source: plannedPayments.source,
+  bankAccountId: plannedPayments.bankAccountId,
   note: plannedPayments.note,
   startDate: plannedPayments.startDate,
   intervalMonths: plannedPayments.intervalMonths,
@@ -81,6 +85,7 @@ const entryColumns = {
   categoryId: expenseEntries.categoryId,
   amountCents: expenseEntries.amountCents,
   source: expenseEntries.source,
+  bankAccountId: expenseEntries.bankAccountId,
   note: expenseEntries.note,
   plannedPaymentId: expenseEntries.plannedPaymentId,
   needsConfirmation: expenseEntries.needsConfirmation,
@@ -120,7 +125,7 @@ export function createPlannedPaymentRoutes({
 
   async function assertValid(
     user: CurrentUser,
-    body: { categoryId: string; groupId: string },
+    body: { categoryId: string; groupId: string; bankAccountId: string | null },
     existingCategoryId?: string,
   ) {
     await assertUsableCategory(
@@ -130,6 +135,7 @@ export function createPlannedPaymentRoutes({
       existingCategoryId,
     );
     await assertUsableGroup(db, user, body.groupId);
+    await assertBankAccounts(db, user.workspaceId, [body.bankAccountId]);
   }
 
   const reader = requireUser(db);
@@ -171,6 +177,7 @@ export function createPlannedPaymentRoutes({
                 amountCents: p.amountCents,
                 fixedAmount: p.fixedAmount,
                 source: p.source,
+                bankAccountId: p.bankAccountId,
                 note: p.note,
                 date,
               }),

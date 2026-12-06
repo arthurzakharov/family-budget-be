@@ -20,6 +20,12 @@ function foreignKeys(): string[] {
 describe("schema", () => {
   test("every record belongs to a workspace, and records outlive their user", () => {
     expect(foreignKeys().toSorted()).toEqual([
+      "bank_accounts.workspaceId -> workspaces.id (cascade)",
+      "bank_transfers.fromAccountId -> bank_accounts.id (restrict)",
+      "bank_transfers.groupId -> groups.id (restrict)",
+      "bank_transfers.toAccountId -> bank_accounts.id (restrict)",
+      "bank_transfers.userId -> users.id (set null)",
+      "bank_transfers.workspaceId -> workspaces.id (cascade)",
       "crypto_transactions.groupId -> groups.id (restrict)",
       "crypto_transactions.userId -> users.id (set null)",
       "crypto_transactions.workspaceId -> workspaces.id (cascade)",
@@ -31,11 +37,13 @@ describe("schema", () => {
       "dismissed_notifications.entryId -> expense_entries.id (cascade)",
       "dismissed_notifications.userId -> users.id (cascade)",
       "expense_categories.workspaceId -> workspaces.id (cascade)",
+      "expense_entries.bankAccountId -> bank_accounts.id (restrict)",
       "expense_entries.groupId -> groups.id (restrict)",
       "expense_entries.plannedPaymentId -> planned_payments.id (set null)",
       "expense_entries.userId -> users.id (set null)",
       "expense_entries.workspaceId -> workspaces.id (cascade)",
       "groups.workspaceId -> workspaces.id (cascade)",
+      "planned_payments.bankAccountId -> bank_accounts.id (restrict)",
       "planned_payments.groupId -> groups.id (restrict)",
       "planned_payments.userId -> users.id (set null)",
       "planned_payments.workspaceId -> workspaces.id (cascade)",

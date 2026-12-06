@@ -17,6 +17,7 @@ const entry = (groupId: string, over: object = {}) => ({
   categoryId: "groceries",
   date: "2026-01-01",
   amountCents: 1234,
+  source: "cash",
   ...over,
 });
 
@@ -142,7 +143,8 @@ describe("expense entries", () => {
       date: "2026-01-01",
       categoryId: "groceries",
       amountCents: 1234,
-      source: "bank",
+      source: "cash",
+      bankAccountId: null,
       note: "Dentist",
       plannedPaymentId: null,
       needsConfirmation: false,

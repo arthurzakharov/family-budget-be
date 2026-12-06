@@ -5,6 +5,7 @@ import type { Db } from "@/db/client";
 import { expenseCategories, expenseEntries, workspaces } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
+import { assertBankAccounts } from "@/lib/bank-accounts";
 import { assertUsableCategory, workspaceCategories } from "@/lib/categories";
 import { makeDueEntries } from "@/lib/planned-payments";
 import { visibleRecord, visibleTo } from "@/lib/records";
@@ -24,15 +25,18 @@ const updateCategorySchema = z.object({
   hidden: z.boolean({ error: "errors.hidden" }),
 });
 
-const entrySchema = z.object({
-  groupId: Schemas.groupId,
-  categoryId: z.string({ error: "errors.category" }),
-  date: Schemas.date(),
-  amountCents: Schemas.amountCents,
-  source: Schemas.moneySource,
-  note: Schemas.note,
-  userId: Schemas.recordUserId,
-});
+const entrySchema = z
+  .object({
+    groupId: Schemas.groupId,
+    categoryId: z.string({ error: "errors.category" }),
+    date: Schemas.date(),
+    amountCents: Schemas.amountCents,
+    source: Schemas.moneySource,
+    bankAccountId: Schemas.bankAccountId,
+    note: Schemas.note,
+    userId: Schemas.recordUserId,
+  })
+  .transform(Schemas.withBankAccount);
 
 const confirmSchema = z.object({ amountCents: Schemas.amountCents });
 
@@ -44,6 +48,7 @@ const columns = {
   categoryId: expenseEntries.categoryId,
   amountCents: expenseEntries.amountCents,
   source: expenseEntries.source,
+  bankAccountId: expenseEntries.bankAccountId,
   note: expenseEntries.note,
   plannedPaymentId: expenseEntries.plannedPaymentId,
   needsConfirmation: expenseEntries.needsConfirmation,
@@ -73,7 +78,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
    */
   async function assertValid(
     user: CurrentUser,
-    body: { categoryId: string; groupId: string },
+    body: { categoryId: string; groupId: string; bankAccountId: string | null },
     existingCategoryId?: string,
   ) {
     await assertUsableCategory(
@@ -83,6 +88,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
       existingCategoryId,
     );
     await assertUsableGroup(db, user, body.groupId);
+    await assertBankAccounts(db, user.workspaceId, [body.bankAccountId]);
   }
 
   async function findEntry(user: CurrentUser, id: string) {

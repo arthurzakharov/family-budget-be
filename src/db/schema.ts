@@ -245,6 +245,24 @@ export const expenseCategories = pgTable(
   ],
 );
 
+/** A bank account money moves through, e.g. "Sparkasse"; names are unique per workspace. */
+export const bankAccounts = pgTable(
+  "bank_accounts",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    workspaceId: uuid()
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    name: varchar({ length: 100 }).notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [index("bank_accounts_workspace_id_idx").on(table.workspaceId)],
+);
+
+/** The bank account of a bank record; records keep their account from being deleted. */
+const bankAccountId = () =>
+  uuid().references(() => bankAccounts.id, { onDelete: "restrict" });
+
 /**
  * A payment that repeats every `intervalMonths` months from `startDate` (on
  * that day of the month, or the month's last day when it is shorter) until
@@ -267,6 +285,8 @@ export const plannedPayments = pgTable(
     amountCents: integer().notNull(),
     fixedAmount: boolean().notNull(),
     source: moneySource().notNull(),
+    /** Set exactly when `source` is the bank. */
+    bankAccountId: bankAccountId(),
     note: varchar({ length: 200 }).notNull().default(""),
     startDate: date({ mode: "string" }).notNull(),
     intervalMonths: integer().notNull(),
@@ -290,6 +310,10 @@ export const plannedPayments = pgTable(
       "planned_payments_end_after_start",
       sql`${table.endDate} is null or ${table.endDate} >= ${table.startDate}`,
     ),
+    check(
+      "planned_payments_bank_account",
+      sql`(${table.source} = 'bank') = (${table.bankAccountId} is not null)`,
+    ),
     index("planned_payments_workspace_id_idx").on(table.workspaceId),
   ],
 );
@@ -308,6 +332,8 @@ export const expenseEntries = pgTable(
     categoryId: varchar({ length: 64 }).notNull(),
     amountCents: integer().notNull(),
     source: moneySource().notNull().default("bank"),
+    /** Set exactly when `source` is the bank. */
+    bankAccountId: bankAccountId(),
     note: varchar({ length: 200 }).notNull().default(""),
     plannedPaymentId: uuid().references(() => plannedPayments.id, {
       onDelete: "set null",
@@ -319,12 +345,45 @@ export const expenseEntries = pgTable(
       "expense_entries_amount_cents_positive",
       sql`${table.amountCents} > 0`,
     ),
+    check(
+      "expense_entries_bank_account",
+      sql`(${table.source} = 'bank') = (${table.bankAccountId} is not null)`,
+    ),
     index("expense_entries_workspace_id_date_idx").on(
       table.workspaceId,
       table.date,
     ),
     uniqueIndex("expense_entries_planned_payment_id_date_idx").on(
       table.plannedPaymentId,
+      table.date,
+    ),
+  ],
+);
+
+/**
+ * Money moved from one of the workspace's bank accounts to another. It is
+ * neither income nor expense, so the cash flow totals leave it out.
+ */
+export const bankTransfers = pgTable(
+  "bank_transfers",
+  {
+    ...recordColumns(),
+    fromAccountId: bankAccountId().notNull(),
+    toAccountId: bankAccountId().notNull(),
+    amountCents: integer().notNull(),
+    note: varchar({ length: 200 }).notNull().default(""),
+  },
+  (table) => [
+    check(
+      "bank_transfers_amount_cents_positive",
+      sql`${table.amountCents} > 0`,
+    ),
+    check(
+      "bank_transfers_different_accounts",
+      sql`${table.fromAccountId} <> ${table.toAccountId}`,
+    ),
+    index("bank_transfers_workspace_id_date_idx").on(
+      table.workspaceId,
       table.date,
     ),
   ],

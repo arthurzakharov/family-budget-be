@@ -56,6 +56,7 @@ export async function makeDueEntries(
             categoryId: payment.categoryId,
             amountCents: payment.amountCents,
             source: payment.source,
+            bankAccountId: payment.bankAccountId,
             note: payment.note,
             plannedPaymentId: payment.id,
             needsConfirmation: !payment.fixedAmount,

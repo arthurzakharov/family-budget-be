@@ -202,8 +202,25 @@ export type Category = {
   hidden: boolean;
 };
 
-/** Where money came from or went to: the bank account or cash. */
+/** Where money came from or went to: a bank account or cash. */
 export type MoneySource = "bank" | "cash";
+
+/** A bank account money moves through, e.g. "Sparkasse". */
+export type BankAccount = {
+  id: string;
+  name: string;
+  /** Whether any entry, planned payment or transfer uses it; then it cannot be deleted. */
+  inUse: boolean;
+};
+
+/** Money moved from one bank account to another; neither income nor expense. */
+export type BankTransfer = GroupRecord & {
+  fromAccountId: string;
+  toAccountId: string;
+  /** Positive, in euro cents. */
+  amountCents: number;
+  note: string;
+};
 
 /** One expense or income; the category's kind gives the direction. */
 export type ExpenseEntry = GroupRecord & {
@@ -211,6 +228,8 @@ export type ExpenseEntry = GroupRecord & {
   /** Positive, in euro cents. */
   amountCents: number;
   source: MoneySource;
+  /** The bank account for bank money; `null` for cash. */
+  bankAccountId: string | null;
   /** Free text, e.g. "Dentist"; empty when not given. */
   note: string;
   /** The planned payment that made this entry; `null` for entries added by hand. */
@@ -237,6 +256,8 @@ export type PlannedPayment = {
   /** Whether every payment is this amount; otherwise each entry asks to confirm it. */
   fixedAmount: boolean;
   source: MoneySource;
+  /** The bank account for bank money; `null` for cash. */
+  bankAccountId: string | null;
   note: string;
   /** First payment, `YYYY-MM-DD`; later ones fall on the same day of the month (or the month's last day). */
   startDate: string;
@@ -248,7 +269,13 @@ export type PlannedPayment = {
 /** A planned payment that has not come due yet. */
 export type UpcomingPayment = Pick<
   PlannedPayment,
-  "groupId" | "categoryId" | "amountCents" | "fixedAmount" | "source" | "note"
+  | "groupId"
+  | "categoryId"
+  | "amountCents"
+  | "fixedAmount"
+  | "source"
+  | "bankAccountId"
+  | "note"
 > & {
   plannedPaymentId: string;
   /** `YYYY-MM-DD` */
