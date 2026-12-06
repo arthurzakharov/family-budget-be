@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
-import type { ErrorResponse, PublicUser } from "@/types/responses";
+import type { ErrorResponse, Group, PublicUser } from "@/types/responses";
 import { setupWorkspace, type Browser } from "@tests/helpers/api";
 import { createTestDb } from "@tests/helpers/db";
 
@@ -21,7 +21,14 @@ describe("groups", () => {
   test("every user lists the workspace's groups", async () => {
     const ws = await setupWorkspace(db);
 
-    expect(await ws.viewer.json("GET", "/groups")).toEqual([ws.g1, ws.g2]);
+    // Groups come in creation order, but the test database's clock counts
+    // only milliseconds, so two groups made in the same one may come either way.
+    const byName = (list: Group[]) =>
+      list.toSorted((x, y) => x.name.localeCompare(y.name));
+    expect(byName(await ws.viewer.json<Group[]>("GET", "/groups"))).toEqual([
+      ws.g1,
+      ws.g2,
+    ]);
   });
 
   test("only the admin creates groups, with unique names", async () => {
