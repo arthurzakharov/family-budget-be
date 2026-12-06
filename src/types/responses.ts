@@ -231,9 +231,11 @@ export type Category = {
 /** Where money came from or went to: a bank account or cash. */
 export type MoneySource = "bank" | "cash";
 
-/** A bank account money moves through, e.g. "Sparkasse". */
-export type BankAccount = {
+/** An account money moves through: a bank account, e.g. "Sparkasse", or cash, e.g. "Cash EUR". */
+export type Account = {
   id: string;
+  /** Set when the account is made; never changes. */
+  kind: MoneySource;
   name: string;
   /** Set when the account is made; never changes. */
   currency: CurrencyCode;
@@ -241,7 +243,7 @@ export type BankAccount = {
   inUse: boolean;
 };
 
-/** Where a transfer's money left from or arrived: a bank account, cash, crypto or the deposit. */
+/** Where a transfer's money left from or arrived: a bank account, a cash account, crypto or the deposit. */
 export type TransferSide = "bank" | "cash" | "crypto" | "deposit";
 
 /**
@@ -251,14 +253,14 @@ export type TransferSide = "bank" | "cash" | "crypto" | "deposit";
  */
 export type BankTransfer = GroupRecord & {
   fromSide: TransferSide;
-  /** The bank account it left when `fromSide` is the bank, otherwise `null`. */
+  /** The account it left when `fromSide` is the bank or cash, otherwise `null`. */
   fromAccountId: string | null;
   toSide: TransferSide;
-  /** The bank account it reached when `toSide` is the bank, otherwise `null`. */
+  /** The account it reached when `toSide` is the bank or cash, otherwise `null`. */
   toAccountId: string | null;
   /** Positive, in cents of `currency`. */
   amountCents: number;
-  /** Bank sides are in this currency. */
+  /** Accounts on either side are in this currency. */
   currency: CurrencyCode;
   note: string;
 };
@@ -268,11 +270,11 @@ export type ExpenseEntry = GroupRecord & {
   categoryId: string;
   /** Positive, in cents of `currency`. */
   amountCents: number;
-  /** The bank account's currency for bank money. */
+  /** The account's currency. */
   currency: CurrencyCode;
   source: MoneySource;
-  /** The bank account for bank money; `null` for cash. */
-  bankAccountId: string | null;
+  /** The account the money came from or went to, of the `source` kind. */
+  accountId: string;
   /** Free text, e.g. "Dentist"; empty when not given. */
   note: string;
   /** The planned payment that made this entry; `null` for entries added by hand. */
@@ -296,13 +298,13 @@ export type PlannedPayment = {
   categoryId: string;
   /** Positive, in cents of `currency`; only an estimate unless `fixedAmount`. */
   amountCents: number;
-  /** The bank account's currency for bank money. */
+  /** The account's currency. */
   currency: CurrencyCode;
   /** Whether every payment is this amount; otherwise each entry asks to confirm it. */
   fixedAmount: boolean;
   source: MoneySource;
-  /** The bank account for bank money; `null` for cash. */
-  bankAccountId: string | null;
+  /** The account the money came from or went to, of the `source` kind. */
+  accountId: string;
   note: string;
   /** First payment, `YYYY-MM-DD`; later ones fall on the same day of the month (or the month's last day). */
   startDate: string;
@@ -320,7 +322,7 @@ export type UpcomingPayment = Pick<
   | "currency"
   | "fixedAmount"
   | "source"
-  | "bankAccountId"
+  | "accountId"
   | "note"
 > & {
   plannedPaymentId: string;

@@ -2,10 +2,15 @@ import { Hono } from "hono";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import { bankAccounts, bankTransfers, transferSide } from "@/db/schema";
+import {
+  accounts,
+  bankTransfers,
+  moneySource,
+  transferSide,
+} from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
-import { usedBankAccounts } from "@/lib/bank-accounts";
+import { usedAccounts } from "@/lib/accounts";
 import { recordCurrency } from "@/lib/currencies";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import * as Schemas from "@/lib/schemas";
@@ -13,16 +18,15 @@ import type { CurrentUser } from "@/lib/sessions";
 import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
-import type {
-  BankAccount,
-  BankTransfer,
-  CurrencyCode,
-} from "@/types/responses";
+import type { Account, BankTransfer, CurrencyCode } from "@/types/responses";
 
-/** Renaming keeps the currency: an account's currency never changes. */
+/** Renaming keeps the kind and currency: they never change. */
 const accountSchema = z.object({ name: Schemas.name });
 
-const newAccountSchema = accountSchema.extend({ currency: Schemas.currency });
+const newAccountSchema = accountSchema.extend({
+  kind: z.enum(moneySource.enumValues, { error: "errors.accountKind" }),
+  currency: Schemas.currency,
+});
 
 const side = z.enum(transferSide.enumValues, {
   error: "errors.transferSide",
@@ -33,27 +37,27 @@ const transferSchema = z
     groupId: Schemas.groupId,
     date: Schemas.date(),
     fromSide: side,
-    fromAccountId: Schemas.bankAccountId,
+    fromAccountId: Schemas.sideAccountId,
     toSide: side,
-    toAccountId: Schemas.bankAccountId,
+    toAccountId: Schemas.sideAccountId,
     amountCents: Schemas.amountCents,
     currency: Schemas.currency,
     note: Schemas.note,
     userId: Schemas.recordUserId,
   })
   .transform((t, ctx) => {
-    // A bank side needs its account; cash and crypto never keep one.
-    const from = Schemas.withBankAccount(
-      { source: t.fromSide, bankAccountId: t.fromAccountId },
+    // Bank and cash sides need their account; crypto and the deposit never keep one.
+    const from = Schemas.withAccount(
+      { source: t.fromSide, accountId: t.fromAccountId },
       ctx,
       "fromAccountId",
     );
-    const to = Schemas.withBankAccount(
-      { source: t.toSide, bankAccountId: t.toAccountId },
+    const to = Schemas.withAccount(
+      { source: t.toSide, accountId: t.toAccountId },
       ctx,
       "toAccountId",
     );
-    if (from.source === to.source && from.bankAccountId === to.bankAccountId) {
+    if (from.source === to.source && from.accountId === to.accountId) {
       ctx.addIssue({
         code: "custom",
         message: "errors.sameTransferSide",
@@ -62,10 +66,17 @@ const transferSchema = z
     }
     return {
       ...t,
-      fromAccountId: from.bankAccountId,
-      toAccountId: to.bankAccountId,
+      fromAccountId: from.accountId,
+      toAccountId: to.accountId,
     };
   });
+
+const accountColumns = {
+  id: accounts.id,
+  kind: accounts.kind,
+  name: accounts.name,
+  currency: accounts.currency,
+};
 
 const transferColumns = {
   id: bankTransfers.id,
@@ -81,30 +92,26 @@ const transferColumns = {
   note: bankTransfers.note,
 };
 
-const ACCOUNT_NOT_FOUND = "errors.bankAccountNotFound";
+const ACCOUNT_NOT_FOUND = "errors.accountNotFound";
 const TRANSFER_NOT_FOUND = "errors.recordNotFound";
 
 /**
- * Bank accounts and the transfers between them, cash, crypto and the deposit. Everyone reads the accounts,
- * only the admin adds, renames and deletes them; an account a record uses
- * cannot be deleted. Transfers work like other group records: everyone reads
+ * Accounts (bank accounts and cash) and the transfers between them, crypto
+ * and the deposit. Everyone reads the accounts, only the admin adds, renames
+ * and deletes them; an account a record uses cannot be deleted. Transfers work like other group records: everyone reads
  * them, non-viewers change them, both only within the user's groups.
  */
-export function createBankAccountRoutes(db: Db) {
-  async function listAccounts(workspaceId: string): Promise<BankAccount[]> {
-    const [accounts, used] = await Promise.all([
+export function createAccountRoutes(db: Db) {
+  async function listAccounts(workspaceId: string): Promise<Account[]> {
+    const [all, used] = await Promise.all([
       db
-        .select({
-          id: bankAccounts.id,
-          name: bankAccounts.name,
-          currency: bankAccounts.currency,
-        })
-        .from(bankAccounts)
-        .where(eq(bankAccounts.workspaceId, workspaceId))
-        .orderBy(bankAccounts.createdAt, bankAccounts.id),
-      usedBankAccounts(db, workspaceId),
+        .select(accountColumns)
+        .from(accounts)
+        .where(eq(accounts.workspaceId, workspaceId))
+        .orderBy(accounts.createdAt, accounts.id),
+      usedAccounts(db, workspaceId),
     ]);
-    return accounts.map((a) => ({ ...a, inUse: used.has(a.id) }));
+    return all.map((a) => ({ ...a, inUse: used.has(a.id) }));
   }
 
   /** The workspace's account with `id`, or 404. */
@@ -115,11 +122,11 @@ export function createBankAccountRoutes(db: Db) {
     return { found, all };
   }
 
-  function assertFreeName(all: BankAccount[], name: string, ownId?: string) {
+  function assertFreeName(all: Account[], name: string, ownId?: string) {
     const taken = all.some(
       (a) => a.id !== ownId && a.name.toLowerCase() === name.toLowerCase(),
     );
-    if (taken) throw new ApiError(400, "errors.bankAccountNameTaken");
+    if (taken) throw new ApiError(400, "errors.accountNameTaken");
   }
 
   async function findTransfer(user: CurrentUser, id: string) {
@@ -133,12 +140,14 @@ export function createBankAccountRoutes(db: Db) {
     return found;
   }
 
-  /** Throws unless the group is usable; answers with the transfer's currency. */
+  /** Throws unless the group and accounts are usable; answers with the transfer's currency. */
   async function assertValidTransfer(
     user: CurrentUser,
     body: {
       groupId: string;
+      fromSide: string;
       fromAccountId: string | null;
+      toSide: string;
       toAccountId: string | null;
       currency?: CurrencyCode | undefined;
     },
@@ -148,7 +157,10 @@ export function createBankAccountRoutes(db: Db) {
     // Without rates yet, money cannot change currency on the way.
     return recordCurrency(db, {
       workspaceId: user.workspaceId,
-      accountIds: [body.fromAccountId, body.toAccountId],
+      sides: [
+        { source: body.fromSide, accountId: body.fromAccountId },
+        { source: body.toSide, accountId: body.toAccountId },
+      ],
       requested: body.currency,
       existing: existingCurrency,
     });
@@ -159,35 +171,31 @@ export function createBankAccountRoutes(db: Db) {
   const editor = requireUser(db, { edit: true });
 
   return new Hono<AppEnv>()
-    .get("/expenses/banks", reader, async (c) =>
-      c.json<BankAccount[]>(await listAccounts(c.var.user.workspaceId)),
+    .get("/expenses/accounts", reader, async (c) =>
+      c.json<Account[]>(await listAccounts(c.var.user.workspaceId)),
     )
     .post(
-      "/expenses/banks",
+      "/expenses/accounts",
       admin,
       validate("json", newAccountSchema),
       async (c) => {
-        const { name, currency: requested } = c.req.valid("json");
+        const { name, kind, currency: requested } = c.req.valid("json");
         const { workspaceId } = c.var.user;
         assertFreeName(await listAccounts(workspaceId), name);
         const currency = await recordCurrency(db, {
           workspaceId,
-          accountIds: [],
+          sides: [],
           requested,
         });
         const [created] = await db
-          .insert(bankAccounts)
-          .values({ workspaceId, name, currency })
-          .returning({
-            id: bankAccounts.id,
-            name: bankAccounts.name,
-            currency: bankAccounts.currency,
-          });
-        return c.json<BankAccount>({ ...created!, inUse: false }, 201);
+          .insert(accounts)
+          .values({ workspaceId, kind, name, currency })
+          .returning(accountColumns);
+        return c.json<Account>({ ...created!, inUse: false }, 201);
       },
     )
     .put(
-      "/expenses/banks/:id",
+      "/expenses/accounts/:id",
       admin,
       validate("json", accountSchema),
       async (c) => {
@@ -198,19 +206,19 @@ export function createBankAccountRoutes(db: Db) {
         );
         assertFreeName(all, name, found.id);
         await db
-          .update(bankAccounts)
+          .update(accounts)
           .set({ name })
-          .where(eq(bankAccounts.id, found.id));
-        return c.json<BankAccount>({ ...found, name });
+          .where(eq(accounts.id, found.id));
+        return c.json<Account>({ ...found, name });
       },
     )
-    .delete("/expenses/banks/:id", admin, async (c) => {
+    .delete("/expenses/accounts/:id", admin, async (c) => {
       const { found } = await findAccount(
         c.var.user.workspaceId,
         c.req.param("id"),
       );
-      if (found.inUse) throw new ApiError(400, "errors.bankAccountInUse");
-      await db.delete(bankAccounts).where(eq(bankAccounts.id, found.id));
+      if (found.inUse) throw new ApiError(400, "errors.accountInUse");
+      await db.delete(accounts).where(eq(accounts.id, found.id));
       return c.body(null, 204);
     })
     .get("/expenses/transfers", reader, async (c) =>

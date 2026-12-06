@@ -64,7 +64,7 @@ export const cryptoTransactionType = pgEnum("crypto_transaction_type", [
 /** Whether a category's entries bring money in or take it out. */
 export const categoryKind = pgEnum("category_kind", ["expense", "income"]);
 
-/** Where an entry's money came from or went to. */
+/** Where an entry's money came from or went to, and the kind of an account. */
 export const moneySource = pgEnum("money_source", ["bank", "cash"]);
 
 /** Where a transfer's money left from or arrived: a bank account, cash, crypto or the deposit. */
@@ -266,16 +266,19 @@ export const expenseCategories = pgTable(
 );
 
 /**
- * A bank account money moves through, e.g. "Sparkasse"; names are unique per
- * workspace. Its currency is set when it is made and never changes.
+ * An account money moves through: a bank account, e.g. "Sparkasse", or cash,
+ * e.g. "Cash EUR". Names are unique per workspace. Its kind and currency are
+ * set when it is made and never change. (The table keeps its first name from
+ * when only banks had accounts.)
  */
-export const bankAccounts = pgTable(
+export const accounts = pgTable(
   "bank_accounts",
   {
     id: uuid().primaryKey().defaultRandom(),
     workspaceId: uuid()
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
+    kind: moneySource().notNull(),
     name: varchar({ length: 100 }).notNull(),
     currency: currency(),
     createdAt: createdAt(),
@@ -283,9 +286,14 @@ export const bankAccounts = pgTable(
   (table) => [index("bank_accounts_workspace_id_idx").on(table.workspaceId)],
 );
 
-/** The bank account of a bank record; records keep their account from being deleted. */
-const bankAccountId = () =>
-  uuid().references(() => bankAccounts.id, { onDelete: "restrict" });
+/**
+ * The account of a record's bank or cash money; records keep their account
+ * from being deleted. (The column keeps its first name, too.)
+ */
+const accountId = (name?: string) =>
+  (name ? uuid(name) : uuid()).references(() => accounts.id, {
+    onDelete: "restrict",
+  });
 
 /**
  * A payment that repeats every `intervalMonths` months from `startDate` (on
@@ -307,12 +315,12 @@ export const plannedPayments = pgTable(
       .references(() => groups.id, { onDelete: "restrict" }),
     categoryId: varchar({ length: 64 }).notNull(),
     amountCents: integer().notNull(),
-    /** The bank account's currency for bank money. */
+    /** The account's currency. */
     currency: currency(),
     fixedAmount: boolean().notNull(),
     source: moneySource().notNull(),
-    /** Set exactly when `source` is the bank. */
-    bankAccountId: bankAccountId(),
+    /** An account of the `source` kind. */
+    accountId: accountId("bank_account_id").notNull(),
     note: varchar({ length: 200 }).notNull().default(""),
     startDate: date({ mode: "string" }).notNull(),
     intervalMonths: integer().notNull(),
@@ -336,10 +344,6 @@ export const plannedPayments = pgTable(
       "planned_payments_end_after_start",
       sql`${table.endDate} is null or ${table.endDate} >= ${table.startDate}`,
     ),
-    check(
-      "planned_payments_bank_account",
-      sql`(${table.source} = 'bank') = (${table.bankAccountId} is not null)`,
-    ),
     index("planned_payments_workspace_id_idx").on(table.workspaceId),
   ],
 );
@@ -357,11 +361,11 @@ export const expenseEntries = pgTable(
     ...recordColumns(),
     categoryId: varchar({ length: 64 }).notNull(),
     amountCents: integer().notNull(),
-    /** The bank account's currency for bank money. */
+    /** The account's currency. */
     currency: currency(),
     source: moneySource().notNull().default("bank"),
-    /** Set exactly when `source` is the bank. */
-    bankAccountId: bankAccountId(),
+    /** An account of the `source` kind. */
+    accountId: accountId("bank_account_id").notNull(),
     note: varchar({ length: 200 }).notNull().default(""),
     plannedPaymentId: uuid().references(() => plannedPayments.id, {
       onDelete: "set null",
@@ -372,10 +376,6 @@ export const expenseEntries = pgTable(
     check(
       "expense_entries_amount_cents_positive",
       sql`${table.amountCents} > 0`,
-    ),
-    check(
-      "expense_entries_bank_account",
-      sql`(${table.source} = 'bank') = (${table.bankAccountId} is not null)`,
     ),
     index("expense_entries_workspace_id_date_idx").on(
       table.workspaceId,
@@ -391,21 +391,21 @@ export const expenseEntries = pgTable(
 /**
  * Money moved between the workspace's bank accounts, cash, crypto and the
  * deposit: from one account to another, a cash withdrawal, money sent to
- * crypto or put into the deposit... A bank side names its account. It is neither income nor expense,
- * so the cash flow totals leave it out.
+ * crypto or put into the deposit... A bank or cash side names its account. It
+ * is neither income nor expense, so the cash flow totals leave it out.
  */
 export const bankTransfers = pgTable(
   "bank_transfers",
   {
     ...recordColumns(),
     fromSide: transferSide().notNull(),
-    /** Set exactly when `fromSide` is the bank. */
-    fromAccountId: bankAccountId(),
+    /** Set exactly when `fromSide` is the bank or cash: an account of that kind. */
+    fromAccountId: accountId(),
     toSide: transferSide().notNull(),
-    /** Set exactly when `toSide` is the bank. */
-    toAccountId: bankAccountId(),
+    /** Set exactly when `toSide` is the bank or cash: an account of that kind. */
+    toAccountId: accountId(),
     amountCents: integer().notNull(),
-    /** Both sides' currency; bank sides must be in it. */
+    /** Both sides' currency; accounts must be in it. */
     currency: currency(),
     note: varchar({ length: 200 }).notNull().default(""),
   },
@@ -416,11 +416,11 @@ export const bankTransfers = pgTable(
     ),
     check(
       "bank_transfers_from_account",
-      sql`(${table.fromSide} = 'bank') = (${table.fromAccountId} is not null)`,
+      sql`(${table.fromSide} in ('bank', 'cash')) = (${table.fromAccountId} is not null)`,
     ),
     check(
       "bank_transfers_to_account",
-      sql`(${table.toSide} = 'bank') = (${table.toAccountId} is not null)`,
+      sql`(${table.toSide} in ('bank', 'cash')) = (${table.toAccountId} is not null)`,
     ),
     check(
       "bank_transfers_different_sides",

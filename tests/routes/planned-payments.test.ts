@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
 import type {
+  Account,
   ErrorResponse,
   ExpenseEntry,
   PlannedPayment,
@@ -20,12 +21,17 @@ beforeAll(async () => {
 const codeOf = async (res: Response): Promise<string | undefined> =>
   ((await res.json()) as ErrorResponse).code;
 
-const payment = (groupId: string, over: object = {}) => ({
+const payment = (
+  ws: { cash: Account },
+  groupId: string,
+  over: object = {},
+) => ({
   groupId,
   categoryId: "housing",
   amountCents: 90000,
   fixedAmount: true,
   source: "cash",
+  accountId: ws.cash.id,
   note: "Rent",
   startDate: "2026-01-31",
   intervalMonths: 1,
@@ -39,7 +45,7 @@ describe("planned payments", () => {
     const created = await ws.contributor.json<PlannedPayment>(
       "POST",
       "/expenses/planned",
-      payment(ws.g1.id),
+      payment(ws, ws.g1.id),
       201,
     );
     expect(created).toEqual({
@@ -51,7 +57,7 @@ describe("planned payments", () => {
       currency: "EUR",
       fixedAmount: true,
       source: "cash",
-      bankAccountId: null,
+      accountId: ws.cash.id,
       note: "Rent",
       startDate: "2026-01-31",
       intervalMonths: 1,
@@ -83,13 +89,13 @@ describe("planned payments", () => {
     await ws.contributor.json(
       "POST",
       "/expenses/planned",
-      payment(ws.g1.id, { endDate: "2026-05-30" }),
+      payment(ws, ws.g1.id, { endDate: "2026-05-30" }),
       201,
     );
     await ws.contributor.json(
       "POST",
       "/expenses/planned",
-      payment(ws.g1.id, {
+      payment(ws, ws.g1.id, {
         categoryId: "salary",
         startDate: "2026-03-20",
         intervalMonths: 3,
@@ -117,13 +123,13 @@ describe("planned payments", () => {
     const created = await ws.contributor.json<PlannedPayment>(
       "POST",
       "/expenses/planned",
-      payment(ws.g1.id),
+      payment(ws, ws.g1.id),
       201,
     );
     await ws.contributor.json(
       "PUT",
       `/expenses/planned/${created.id}`,
-      payment(ws.g1.id, { amountCents: 95000 }),
+      payment(ws, ws.g1.id, { amountCents: 95000 }),
     );
 
     const entries = await ws.contributor.json<ExpenseEntry[]>(
@@ -160,8 +166,13 @@ describe("planned payments", () => {
   test("viewers cannot plan; the body is validated", async () => {
     const ws = await setupWorkspace(db);
     expect(
-      (await ws.viewer.request("POST", "/expenses/planned", payment(ws.g1.id)))
-        .status,
+      (
+        await ws.viewer.request(
+          "POST",
+          "/expenses/planned",
+          payment(ws, ws.g1.id),
+        )
+      ).status,
     ).toBe(403);
 
     const cases: [object, string][] = [
@@ -175,7 +186,7 @@ describe("planned payments", () => {
       const res = await ws.contributor.request(
         "POST",
         "/expenses/planned",
-        payment(ws.g1.id, over),
+        payment(ws, ws.g1.id, over),
       );
       expect(res.status).toBe(400);
       expect(await codeOf(res)).toBe(code);
@@ -189,7 +200,7 @@ describe("notifications", () => {
     await ws.contributor.json(
       "POST",
       "/expenses/planned",
-      payment(ws.g1.id, {
+      payment(ws, ws.g1.id, {
         categoryId: "kids",
         note: "School lunch",
         startDate: "2026-03-01",

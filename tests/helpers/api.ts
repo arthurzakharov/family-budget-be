@@ -1,7 +1,7 @@
 import type { CoinPriceMap, PriceSource } from "@/api/coingecko";
 import { createApp } from "@/app";
 import type { Db } from "@/db/client";
-import type { AuthStatus, Group, PublicUser } from "@/types/responses";
+import type { Account, AuthStatus, Group, PublicUser } from "@/types/responses";
 import { createTestLog } from "@tests/helpers/log";
 
 export const TODAY = "2026-03-15";
@@ -131,7 +131,8 @@ export const PASSWORD = "secret1";
 
 /**
  * A workspace with two groups and four users, each logged in in their own browser:
- * admin; contributor in g1; viewer in g1; other (contributor) in g2.
+ * admin; contributor in g1; viewer in g1; other (contributor) in g2. It has
+ * one account, `cash`: cash in euros.
  */
 export async function setupWorkspace(
   db: Db,
@@ -157,6 +158,12 @@ export async function setupWorkspace(
     { name: "Father" },
     201,
   );
+  const cash = await admin.json<Account>(
+    "POST",
+    "/expenses/accounts",
+    { name: "Cash", kind: "cash" },
+    201,
+  );
   const createUser = (name: string, role: string, groupIds: string[]) =>
     admin.json<PublicUser>(
       "POST",
@@ -180,6 +187,7 @@ export async function setupWorkspace(
     email,
     g1,
     g2,
+    cash,
     users,
     admin,
     contributor: await browserFor(users.contributor),

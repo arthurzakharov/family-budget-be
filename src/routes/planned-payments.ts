@@ -34,7 +34,7 @@ const paymentSchema = z
     amountCents: Schemas.amountCents,
     fixedAmount: z.boolean({ error: "errors.fixedAmount" }),
     source: Schemas.moneySource,
-    bankAccountId: Schemas.bankAccountId,
+    accountId: Schemas.accountId,
     currency: Schemas.currency,
     note: Schemas.note,
     startDate: Schemas.date(),
@@ -50,8 +50,7 @@ const paymentSchema = z
   .refine((p) => p.endDate === null || p.endDate >= p.startDate, {
     error: "errors.endDate",
     path: ["endDate"],
-  })
-  .transform(Schemas.withBankAccount);
+  });
 
 const upcomingQuery = z.object({
   from: Schemas.date(),
@@ -73,7 +72,7 @@ const columns = {
   currency: plannedPayments.currency,
   fixedAmount: plannedPayments.fixedAmount,
   source: plannedPayments.source,
-  bankAccountId: plannedPayments.bankAccountId,
+  accountId: plannedPayments.accountId,
   note: plannedPayments.note,
   startDate: plannedPayments.startDate,
   intervalMonths: plannedPayments.intervalMonths,
@@ -89,7 +88,7 @@ const entryColumns = {
   amountCents: expenseEntries.amountCents,
   currency: expenseEntries.currency,
   source: expenseEntries.source,
-  bankAccountId: expenseEntries.bankAccountId,
+  accountId: expenseEntries.accountId,
   note: expenseEntries.note,
   plannedPaymentId: expenseEntries.plannedPaymentId,
   needsConfirmation: expenseEntries.needsConfirmation,
@@ -132,7 +131,8 @@ export function createPlannedPaymentRoutes({
     body: {
       categoryId: string;
       groupId: string;
-      bankAccountId: string | null;
+      source: string;
+      accountId: string;
       currency?: CurrencyCode | undefined;
     },
     existing?: { categoryId: string; currency: string },
@@ -146,7 +146,7 @@ export function createPlannedPaymentRoutes({
     await assertUsableGroup(db, user, body.groupId);
     return recordCurrency(db, {
       workspaceId: user.workspaceId,
-      accountIds: [body.bankAccountId],
+      sides: [{ source: body.source, accountId: body.accountId }],
       requested: body.currency,
       existing: existing?.currency,
     });
@@ -192,7 +192,7 @@ export function createPlannedPaymentRoutes({
                 currency: p.currency,
                 fixedAmount: p.fixedAmount,
                 source: p.source,
-                bankAccountId: p.bankAccountId,
+                accountId: p.accountId,
                 note: p.note,
                 date,
               }),

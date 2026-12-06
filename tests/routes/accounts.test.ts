@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
 import type {
-  BankAccount,
+  Account,
   BankTransfer,
   ErrorResponse,
   ExpenseEntry,
@@ -19,11 +19,16 @@ beforeAll(async () => {
 const codeOf = async (res: Response): Promise<string | undefined> =>
   ((await res.json()) as ErrorResponse).code;
 
-/** A workspace with two bank accounts. */
+/** A workspace with two bank accounts, besides its cash account. */
 async function withBanks() {
   const ws = await setupWorkspace(db);
   const add = (name: string) =>
-    ws.admin.json<BankAccount>("POST", "/expenses/banks", { name }, 201);
+    ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      { name, kind: "bank" },
+      201,
+    );
   return {
     ...ws,
     sparkasse: await add(" Sparkasse "),
@@ -32,7 +37,7 @@ async function withBanks() {
 }
 
 /** Accounts by name, so tests do not hang on accounts made in the same millisecond. */
-const byName = (accounts: BankAccount[]) =>
+const byName = (accounts: Account[]) =>
   accounts.toSorted((a, b) => a.name.localeCompare(b.name));
 
 const entry = (groupId: string, over: object = {}) => ({
@@ -43,16 +48,16 @@ const entry = (groupId: string, over: object = {}) => ({
   ...over,
 });
 
-/** A transfer side: "cash", "crypto", "deposit" or a bank account's id. */
-const side = (place: string) =>
-  ["cash", "crypto", "deposit"].includes(place)
+/** A transfer side: "crypto", "deposit" or an account. */
+const side = (place: string | Account) =>
+  typeof place === "string"
     ? { side: place, accountId: null }
-    : { side: "bank", accountId: place };
+    : { side: place.kind, accountId: place.id };
 
 const transfer = (
   groupId: string,
-  from: string,
-  to: string,
+  from: string | Account,
+  to: string | Account,
   over: object = {},
 ) => ({
   groupId,
@@ -65,56 +70,91 @@ const transfer = (
   ...over,
 });
 
-describe("bank accounts", () => {
+describe("accounts", () => {
   test("the admin adds, renames and lists them; everyone reads them", async () => {
     const ws = await withBanks();
 
     expect(ws.sparkasse).toEqual({
       id: expect.any(String),
+      kind: "bank",
       name: "Sparkasse",
       currency: "EUR",
       inUse: false,
     });
-    const renamed = await ws.admin.json<BankAccount>(
+    expect(ws.cash).toEqual({
+      id: expect.any(String),
+      kind: "cash",
+      name: "Cash",
+      currency: "EUR",
+      inUse: false,
+    });
+    // Renaming keeps the kind.
+    const renamed = await ws.admin.json<Account>(
       "PUT",
-      `/expenses/banks/${ws.revolut.id}`,
-      { name: "Revolut Family" },
+      `/expenses/accounts/${ws.revolut.id}`,
+      { name: "Revolut Family", kind: "cash" },
     );
     expect(renamed).toEqual({ ...ws.revolut, name: "Revolut Family" });
     // Keeping its own name is fine.
-    await ws.admin.json("PUT", `/expenses/banks/${ws.sparkasse.id}`, {
+    await ws.admin.json("PUT", `/expenses/accounts/${ws.sparkasse.id}`, {
       name: "sparkasse",
     });
     expect(
-      byName(await ws.viewer.json<BankAccount[]>("GET", "/expenses/banks")),
+      byName(await ws.viewer.json<Account[]>("GET", "/expenses/accounts")),
     ).toEqual([
+      ws.cash,
       { ...ws.revolut, name: "Revolut Family" },
       { ...ws.sparkasse, name: "sparkasse" },
     ]);
   });
 
-  test("names are unique; only the admin changes accounts", async () => {
+  test("names are unique across kinds; only the admin changes accounts", async () => {
     const ws = await withBanks();
 
-    const taken = await ws.admin.request("POST", "/expenses/banks", {
+    const taken = await ws.admin.request("POST", "/expenses/accounts", {
       name: "SPARKASSE",
+      kind: "bank",
     });
     expect(taken.status).toBe(400);
-    expect(await codeOf(taken)).toBe("errors.bankAccountNameTaken");
+    expect(await codeOf(taken)).toBe("errors.accountNameTaken");
     expect(
       await codeOf(
-        await ws.admin.request("PUT", `/expenses/banks/${ws.revolut.id}`, {
+        await ws.admin.request("POST", "/expenses/accounts", {
+          name: "cash",
+          kind: "cash",
+        }),
+      ),
+    ).toBe("errors.accountNameTaken");
+    expect(
+      await codeOf(
+        await ws.admin.request("PUT", `/expenses/accounts/${ws.revolut.id}`, {
           name: "Sparkasse",
         }),
       ),
-    ).toBe("errors.bankAccountNameTaken");
+    ).toBe("errors.accountNameTaken");
     expect(
-      await codeOf(await ws.admin.request("POST", "/expenses/banks", {})),
+      await codeOf(
+        await ws.admin.request("POST", "/expenses/accounts", { kind: "bank" }),
+      ),
     ).toBe("errors.name");
     expect(
-      (
-        await ws.contributor.request("POST", "/expenses/banks", {
+      await codeOf(
+        await ws.admin.request("POST", "/expenses/accounts", { name: "N26" }),
+      ),
+    ).toBe("errors.accountKind");
+    expect(
+      await codeOf(
+        await ws.admin.request("POST", "/expenses/accounts", {
           name: "N26",
+          kind: "crypto",
+        }),
+      ),
+    ).toBe("errors.accountKind");
+    expect(
+      (
+        await ws.contributor.request("POST", "/expenses/accounts", {
+          name: "N26",
+          kind: "bank",
         })
       ).status,
     ).toBe(403);
@@ -122,16 +162,16 @@ describe("bank accounts", () => {
       (
         await ws.contributor.request(
           "DELETE",
-          `/expenses/banks/${ws.revolut.id}`,
+          `/expenses/accounts/${ws.revolut.id}`,
         )
       ).status,
     ).toBe(403);
     const missing = await ws.admin.request(
       "DELETE",
-      `/expenses/banks/${crypto.randomUUID()}`,
+      `/expenses/accounts/${crypto.randomUUID()}`,
     );
     expect(missing.status).toBe(404);
-    expect(await codeOf(missing)).toBe("errors.bankAccountNotFound");
+    expect(await codeOf(missing)).toBe("errors.accountNotFound");
   });
 
   test("an account with records cannot be deleted", async () => {
@@ -139,31 +179,39 @@ describe("bank accounts", () => {
     const spent = await ws.contributor.json<ExpenseEntry>(
       "POST",
       "/expenses/entries",
-      entry(ws.g1.id, { source: "bank", bankAccountId: ws.sparkasse.id }),
+      entry(ws.g1.id, { source: "bank", accountId: ws.sparkasse.id }),
       201,
     );
-    expect(spent.bankAccountId).toBe(ws.sparkasse.id);
+    expect(spent.accountId).toBe(ws.sparkasse.id);
 
     const blocked = await ws.admin.request(
       "DELETE",
-      `/expenses/banks/${ws.sparkasse.id}`,
+      `/expenses/accounts/${ws.sparkasse.id}`,
     );
     expect(blocked.status).toBe(400);
-    expect(await codeOf(blocked)).toBe("errors.bankAccountInUse");
+    expect(await codeOf(blocked)).toBe("errors.accountInUse");
     expect(
-      byName(await ws.viewer.json<BankAccount[]>("GET", "/expenses/banks")).map(
+      byName(await ws.viewer.json<Account[]>("GET", "/expenses/accounts")).map(
         (a) => a.inUse,
       ),
-    ).toEqual([false, true]);
+    ).toEqual([false, false, true]);
 
     // Once the record is gone, so can the account be.
     await ws.contributor.request("DELETE", `/expenses/entries/${spent.id}`);
     expect(
-      (await ws.admin.request("DELETE", `/expenses/banks/${ws.sparkasse.id}`))
+      (
+        await ws.admin.request(
+          "DELETE",
+          `/expenses/accounts/${ws.sparkasse.id}`,
+        )
+      ).status,
+    ).toBe(204);
+    expect(
+      (await ws.admin.request("DELETE", `/expenses/accounts/${ws.cash.id}`))
         .status,
     ).toBe(204);
     expect(
-      await ws.viewer.json<BankAccount[]>("GET", "/expenses/banks"),
+      await ws.viewer.json<Account[]>("GET", "/expenses/accounts"),
     ).toEqual([ws.revolut]);
   });
 
@@ -178,44 +226,44 @@ describe("bank accounts", () => {
         amountCents: 300000,
         fixedAmount: true,
         source: "bank",
-        bankAccountId: ws.sparkasse.id,
+        accountId: ws.sparkasse.id,
         startDate: "2026-03-28",
         intervalMonths: 1,
       },
       201,
     );
-    expect(planned.bankAccountId).toBe(ws.sparkasse.id);
+    expect(planned.accountId).toBe(ws.sparkasse.id);
     const [next] = await ws.viewer.json<UpcomingPayment[]>(
       "GET",
       "/expenses/planned/upcoming?from=2026-03-01&to=2026-03-31",
     );
-    expect(next!.bankAccountId).toBe(ws.sparkasse.id);
+    expect(next!.accountId).toBe(ws.sparkasse.id);
 
     await ws.contributor.json(
       "POST",
       "/expenses/transfers",
-      transfer(ws.g1.id, ws.sparkasse.id, ws.revolut.id),
+      transfer(ws.g1.id, ws.cash, ws.revolut),
       201,
     );
     expect(
-      (await ws.admin.json<BankAccount[]>("GET", "/expenses/banks")).every(
+      (await ws.admin.json<Account[]>("GET", "/expenses/accounts")).every(
         (a) => a.inUse,
       ),
     ).toBe(true);
   });
 
-  test("bank money needs one of the workspace's accounts; cash drops it", async () => {
+  test("money needs one of the workspace's accounts, of its kind", async () => {
     const ws = await withBanks();
     const elsewhere = await withBanks();
 
     const cases: [object, string][] = [
-      [{}, "errors.bankAccount"],
-      [{ source: "bank", bankAccountId: null }, "errors.bankAccount"],
-      [{ source: "bank", bankAccountId: "nope" }, "errors.bankAccount"],
-      [
-        { source: "bank", bankAccountId: elsewhere.sparkasse.id },
-        "errors.bankAccount",
-      ],
+      [{}, "errors.account"],
+      [{ source: "cash", accountId: null }, "errors.account"],
+      [{ source: "bank", accountId: "nope" }, "errors.account"],
+      [{ source: "bank", accountId: elsewhere.sparkasse.id }, "errors.account"],
+      [{ source: "cash", accountId: ws.sparkasse.id }, "errors.accountKind"],
+      // Without a source, the money came from the bank.
+      [{ accountId: ws.cash.id }, "errors.accountKind"],
     ];
     for (const [over, code] of cases) {
       const res = await ws.contributor.request(
@@ -227,31 +275,34 @@ describe("bank accounts", () => {
       expect(await codeOf(res)).toBe(code);
     }
 
-    // Without a source, the money came from the bank.
-    await ws.contributor.json(
+    const byBank = await ws.contributor.json<ExpenseEntry>(
       "POST",
       "/expenses/entries",
-      entry(ws.g1.id, { bankAccountId: ws.sparkasse.id }),
+      entry(ws.g1.id, { accountId: ws.sparkasse.id }),
       201,
     );
-    const cash = await ws.contributor.json<ExpenseEntry>(
+    expect(byBank).toMatchObject({
+      source: "bank",
+      accountId: ws.sparkasse.id,
+    });
+    const byCash = await ws.contributor.json<ExpenseEntry>(
       "POST",
       "/expenses/entries",
-      entry(ws.g1.id, { source: "cash", bankAccountId: ws.sparkasse.id }),
+      entry(ws.g1.id, { source: "cash", accountId: ws.cash.id }),
       201,
     );
-    expect(cash).toMatchObject({ source: "cash", bankAccountId: null });
+    expect(byCash).toMatchObject({ source: "cash", accountId: ws.cash.id });
   });
 });
 
-describe("bank transfers", () => {
+describe("transfers", () => {
   test("users move money between accounts in their groups", async () => {
     const ws = await withBanks();
 
     const created = await ws.contributor.json<BankTransfer>(
       "POST",
       "/expenses/transfers",
-      transfer(ws.g1.id, ws.sparkasse.id, ws.revolut.id, {
+      transfer(ws.g1.id, ws.sparkasse, ws.revolut, {
         note: " Pocket money ",
       }),
       201,
@@ -259,7 +310,7 @@ describe("bank transfers", () => {
     await ws.other.json(
       "POST",
       "/expenses/transfers",
-      transfer(ws.g2.id, ws.revolut.id, ws.sparkasse.id),
+      transfer(ws.g2.id, ws.revolut, ws.sparkasse),
       201,
     );
 
@@ -287,7 +338,7 @@ describe("bank transfers", () => {
         await ws.viewer.request(
           "POST",
           "/expenses/transfers",
-          transfer(ws.g1.id, ws.sparkasse.id, ws.revolut.id),
+          transfer(ws.g1.id, ws.sparkasse, ws.revolut),
         )
       ).status,
     ).toBe(403);
@@ -300,18 +351,22 @@ describe("bank transfers", () => {
 
     const cases: [object, string][] = [
       [{ toAccountId: sparkasse.id }, "errors.sameTransferSide"],
-      // Cash to cash, or crypto to crypto, moves nothing.
+      // Crypto to crypto, or deposit to deposit, moves nothing.
       [
-        { fromSide: "cash", fromAccountId: null, toSide: "cash" },
+        { fromSide: "crypto", fromAccountId: null, toSide: "crypto" },
         "errors.sameTransferSide",
       ],
-      [{ fromSide: "crypto", toSide: "crypto" }, "errors.sameTransferSide"],
-      [{ fromSide: "deposit", toSide: "deposit" }, "errors.sameTransferSide"],
+      [
+        { fromSide: "deposit", fromAccountId: null, toSide: "deposit" },
+        "errors.sameTransferSide",
+      ],
       [{ fromSide: "card" }, "errors.transferSide"],
-      [{ fromAccountId: null }, "errors.bankAccount"],
-      [{ toAccountId: undefined }, "errors.bankAccount"],
-      [{ fromAccountId: "nope" }, "errors.bankAccount"],
-      [{ toAccountId: elsewhere.revolut.id }, "errors.bankAccount"],
+      [{ fromAccountId: null }, "errors.account"],
+      [{ toAccountId: undefined }, "errors.account"],
+      [{ fromAccountId: "nope" }, "errors.account"],
+      [{ toAccountId: elsewhere.revolut.id }, "errors.account"],
+      [{ fromSide: "cash" }, "errors.accountKind"],
+      [{ toAccountId: ws.cash.id }, "errors.accountKind"],
       [{ amountCents: 0 }, "errors.amount"],
       [{ groupId: ws.g2.id }, "errors.group"],
     ];
@@ -319,46 +374,47 @@ describe("bank transfers", () => {
       const res = await ws.contributor.request(
         "POST",
         "/expenses/transfers",
-        transfer(ws.g1.id, sparkasse.id, revolut.id, over),
+        transfer(ws.g1.id, sparkasse, revolut, over),
       );
       expect(res.status).toBe(400);
       expect(await codeOf(res)).toBe(code);
     }
   });
 
-  test("money moves between banks, cash and crypto in any direction", async () => {
+  test("money moves between banks, cash, crypto and the deposit in any direction", async () => {
     const ws = await withBanks();
 
     const withdrawal = await ws.contributor.json<BankTransfer>(
       "POST",
       "/expenses/transfers",
-      transfer(ws.g1.id, ws.sparkasse.id, "cash", { amountCents: 20000 }),
+      transfer(ws.g1.id, ws.sparkasse, ws.cash, { amountCents: 20000 }),
       201,
     );
     const toCrypto = await ws.contributor.json<BankTransfer>(
       "PUT",
       `/expenses/transfers/${withdrawal.id}`,
-      transfer(ws.g1.id, ws.sparkasse.id, "crypto"),
+      transfer(ws.g1.id, ws.sparkasse, "crypto"),
     );
+    // Only a bank or cash side keeps its account, whatever the body says.
     const payout = await ws.contributor.json<BankTransfer>(
       "PUT",
       `/expenses/transfers/${withdrawal.id}`,
-      transfer(ws.g1.id, "crypto", "cash"),
-    );
-    // Only a bank side keeps its account, whatever the body says.
-    const deposit = await ws.contributor.json<BankTransfer>(
-      "PUT",
-      `/expenses/transfers/${withdrawal.id}`,
-      transfer(ws.g1.id, "cash", ws.revolut.id, {
+      transfer(ws.g1.id, "crypto", ws.cash, {
         fromAccountId: ws.sparkasse.id,
       }),
+    );
+    const intoDeposit = await ws.contributor.json<BankTransfer>(
+      "POST",
+      "/expenses/transfers",
+      transfer(ws.g1.id, ws.revolut, "deposit"),
+      201,
     );
 
     expect(withdrawal).toMatchObject({
       fromSide: "bank",
       fromAccountId: ws.sparkasse.id,
       toSide: "cash",
-      toAccountId: null,
+      toAccountId: ws.cash.id,
       amountCents: 20000,
     });
     expect(toCrypto).toMatchObject({
@@ -371,32 +427,20 @@ describe("bank transfers", () => {
       fromSide: "crypto",
       fromAccountId: null,
       toSide: "cash",
-      toAccountId: null,
+      toAccountId: ws.cash.id,
     });
-    const intoDeposit = await ws.contributor.json<BankTransfer>(
-      "POST",
-      "/expenses/transfers",
-      transfer(ws.g1.id, ws.revolut.id, "deposit"),
-      201,
-    );
     expect(intoDeposit).toMatchObject({
       fromSide: "bank",
       fromAccountId: ws.revolut.id,
       toSide: "deposit",
       toAccountId: null,
     });
-    expect(deposit).toMatchObject({
-      fromSide: "cash",
-      fromAccountId: null,
-      toSide: "bank",
-      toAccountId: ws.revolut.id,
-    });
-    // Only the bank side keeps its account from being deleted.
+    // Cash and Revolut are used now; Sparkasse no longer is.
     expect(
-      byName(await ws.admin.json<BankAccount[]>("GET", "/expenses/banks")).map(
+      byName(await ws.admin.json<Account[]>("GET", "/expenses/accounts")).map(
         (a) => a.inUse,
       ),
-    ).toEqual([true, false]);
+    ).toEqual([true, true, false]);
   });
 
   test("edits and deletes visible transfers; others are not found", async () => {
@@ -404,14 +448,14 @@ describe("bank transfers", () => {
     const created = await ws.contributor.json<BankTransfer>(
       "POST",
       "/expenses/transfers",
-      transfer(ws.g1.id, ws.sparkasse.id, ws.revolut.id),
+      transfer(ws.g1.id, ws.sparkasse, ws.revolut),
       201,
     );
 
     const edited = await ws.contributor.json<BankTransfer>(
       "PUT",
       `/expenses/transfers/${created.id}`,
-      transfer(ws.g1.id, ws.revolut.id, ws.sparkasse.id, { amountCents: 1 }),
+      transfer(ws.g1.id, ws.revolut, ws.sparkasse, { amountCents: 1 }),
     );
     expect(edited).toMatchObject({
       fromAccountId: ws.revolut.id,
@@ -422,7 +466,7 @@ describe("bank transfers", () => {
     const moved = await ws.admin.json<BankTransfer>(
       "PUT",
       `/expenses/transfers/${created.id}`,
-      transfer(ws.g1.id, ws.revolut.id, ws.sparkasse.id, {
+      transfer(ws.g1.id, ws.revolut, ws.sparkasse, {
         userId: ws.users.viewer.id,
       }),
     );

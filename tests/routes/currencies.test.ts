@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
 import type {
-  BankAccount,
+  Account,
   BankTransfer,
   CurrencyCode,
   ErrorResponse,
@@ -20,18 +20,26 @@ beforeAll(async () => {
 const codeOf = async (res: Response): Promise<string | undefined> =>
   ((await res.json()) as ErrorResponse).code;
 
-/** A workspace with the hryvnia turned on and a bank account in euros and one in hryvnias. */
+/**
+ * A workspace with the hryvnia turned on, a bank account in euros and one in
+ * hryvnias, and cash in euros (`cash`) and in hryvnias.
+ */
 async function withCurrencies() {
   const ws = await setupWorkspace(db);
   await ws.admin.json("PUT", "/currencies", { enabled: ["UAH"] });
-  const add = (name: string, currency?: string) =>
-    ws.admin.json<BankAccount>(
+  const add = (name: string, kind: string, currency?: string) =>
+    ws.admin.json<Account>(
       "POST",
-      "/expenses/banks",
-      { name, currency },
+      "/expenses/accounts",
+      { name, kind, currency },
       201,
     );
-  return { ...ws, eur: await add("Sparkasse"), uah: await add("Mono", "UAH") };
+  return {
+    ...ws,
+    eur: await add("Sparkasse", "bank"),
+    uah: await add("Mono", "bank", "UAH"),
+    cashUah: await add("Hryvnias", "cash", "UAH"),
+  };
 }
 
 const entry = (groupId: string, over: object = {}) => ({
@@ -65,52 +73,54 @@ describe("currencies", () => {
     ).toBe("errors.currency");
   });
 
-  test("a bank account gets its currency once; renaming keeps it", async () => {
+  test("an account gets its currency once; renaming keeps it", async () => {
     const ws = await withCurrencies();
     expect(ws.eur.currency).toBe("EUR");
     expect(ws.uah.currency).toBe("UAH");
+    expect(ws.cashUah).toMatchObject({ kind: "cash", currency: "UAH" });
 
-    const renamed = await ws.admin.json<BankAccount>(
+    const renamed = await ws.admin.json<Account>(
       "PUT",
-      `/expenses/banks/${ws.uah.id}`,
+      `/expenses/accounts/${ws.uah.id}`,
       { name: "Monobank", currency: "EUR" },
     );
     expect(renamed).toMatchObject({ name: "Monobank", currency: "UAH" });
 
     // Only currencies that are on.
-    const off = await ws.admin.request("POST", "/expenses/banks", {
-      name: "Chase",
+    const off = await ws.admin.request("POST", "/expenses/accounts", {
+      name: "Dollars",
+      kind: "cash",
       currency: "USD",
     });
     expect(off.status).toBe(400);
     expect(await codeOf(off)).toBe("errors.currency");
   });
 
-  test("bank money is in its account's currency; cash in any that is on", async () => {
+  test("bank and cash money is in its account's currency", async () => {
     const ws = await withCurrencies();
 
     const byBank = await ws.contributor.json<ExpenseEntry>(
       "POST",
       "/expenses/entries",
-      entry(ws.g1.id, { bankAccountId: ws.uah.id }),
+      entry(ws.g1.id, { accountId: ws.uah.id }),
       201,
     );
     expect(byBank.currency).toBe("UAH");
     const cash = await ws.contributor.json<ExpenseEntry>(
       "POST",
       "/expenses/entries",
-      entry(ws.g1.id, { source: "cash", currency: "UAH" }),
+      entry(ws.g1.id, { source: "cash", accountId: ws.cashUah.id }),
       201,
     );
     expect(cash.currency).toBe("UAH");
 
     const cases: [object, string][] = [
+      [{ accountId: ws.eur.id, currency: "UAH" }, "errors.currencyMismatch"],
       [
-        { bankAccountId: ws.eur.id, currency: "UAH" },
+        { source: "cash", accountId: ws.cash.id, currency: "UAH" },
         "errors.currencyMismatch",
       ],
-      [{ source: "cash", currency: "USD" }, "errors.currency"],
-      [{ source: "cash", currency: "XYZ" }, "errors.currency"],
+      [{ accountId: ws.eur.id, currency: "XYZ" }, "errors.currency"],
     ];
     for (const [over, code] of cases) {
       const res = await ws.contributor.request(
@@ -122,23 +132,18 @@ describe("currencies", () => {
       expect(await codeOf(res)).toBe(code);
     }
 
-    // A record keeps its currency after the admin turns it off.
+    // Accounts keep their currency after the admin turns it off.
     await ws.admin.json("PUT", "/currencies", { enabled: [] });
     const kept = await ws.contributor.json<ExpenseEntry>(
       "PUT",
       `/expenses/entries/${cash.id}`,
-      entry(ws.g1.id, { source: "cash", currency: "UAH", amountCents: 1 }),
+      entry(ws.g1.id, {
+        source: "cash",
+        accountId: ws.cashUah.id,
+        amountCents: 1,
+      }),
     );
     expect(kept).toMatchObject({ currency: "UAH", amountCents: 1 });
-    expect(
-      await codeOf(
-        await ws.contributor.request(
-          "POST",
-          "/expenses/entries",
-          entry(ws.g1.id, { source: "cash", currency: "UAH" }),
-        ),
-      ),
-    ).toBe("errors.currency");
   });
 
   test("planned payments and their entries keep the currency", async () => {
@@ -151,7 +156,7 @@ describe("currencies", () => {
         categoryId: "housing",
         amountCents: 1_500_000,
         fixedAmount: true,
-        bankAccountId: ws.uah.id,
+        accountId: ws.uah.id,
         startDate: "2026-03-01",
         intervalMonths: 1,
       },
@@ -167,7 +172,7 @@ describe("currencies", () => {
         amountCents: 1_500_000,
         fixedAmount: true,
         source: "cash",
-        currency: "UAH",
+        accountId: ws.cashUah.id,
         startDate: "2026-03-01",
         intervalMonths: 1,
       },
@@ -194,6 +199,7 @@ describe("currencies", () => {
       fromSide: "bank",
       fromAccountId: ws.uah.id,
       toSide: "cash",
+      toAccountId: ws.cashUah.id,
       amountCents: 100_000,
       ...over,
     });
@@ -205,12 +211,21 @@ describe("currencies", () => {
       201,
     );
     expect(withdrawal.currency).toBe("UAH");
-    const cashToCrypto = await ws.contributor.json<BankTransfer>(
+    // Without an account, the body picks one of the currencies that are on.
+    const cryptoToDeposit = await ws.contributor.json<BankTransfer>(
       "PUT",
       `/expenses/transfers/${withdrawal.id}`,
-      transfer({ fromSide: "cash", toSide: "crypto", currency: "UAH" }),
+      transfer({
+        fromSide: "crypto",
+        toSide: "deposit",
+        currency: "UAH",
+      }),
     );
-    expect(cashToCrypto.currency).toBe("UAH");
+    expect(cryptoToDeposit).toMatchObject({
+      fromAccountId: null,
+      toAccountId: null,
+      currency: "UAH",
+    });
 
     // Exchanging currencies waits for exchange rates.
     const exchange = await ws.contributor.request(
@@ -220,5 +235,39 @@ describe("currencies", () => {
     );
     expect(exchange.status).toBe(400);
     expect(await codeOf(exchange)).toBe("errors.currencyMismatch");
+    expect(
+      await codeOf(
+        await ws.contributor.request(
+          "POST",
+          "/expenses/transfers",
+          transfer({ toAccountId: ws.cash.id }),
+        ),
+      ),
+    ).toBe("errors.currencyMismatch");
+
+    // A record keeps its currency after the admin turns it off; new ones cannot use it.
+    await ws.admin.json("PUT", "/currencies", { enabled: [] });
+    const noAccounts = {
+      fromSide: "crypto",
+      toSide: "deposit",
+      currency: "UAH",
+    };
+    const kept = await ws.contributor.json<BankTransfer>(
+      "PUT",
+      `/expenses/transfers/${withdrawal.id}`,
+      transfer({ ...noAccounts, amountCents: 1 }),
+    );
+    expect(kept).toMatchObject({ currency: "UAH", amountCents: 1 });
+    for (const currency of ["UAH", "USD"]) {
+      expect(
+        await codeOf(
+          await ws.contributor.request(
+            "POST",
+            "/expenses/transfers",
+            transfer({ ...noAccounts, currency }),
+          ),
+        ),
+      ).toBe("errors.currency");
+    }
   });
 });

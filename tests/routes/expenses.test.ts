@@ -1,6 +1,11 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
-import type { Category, ErrorResponse, ExpenseEntry } from "@/types/responses";
+import type {
+  Account,
+  Category,
+  ErrorResponse,
+  ExpenseEntry,
+} from "@/types/responses";
 import { setupWorkspace } from "@tests/helpers/api";
 import { createTestDb } from "@tests/helpers/db";
 
@@ -12,12 +17,13 @@ beforeAll(async () => {
 const codeOf = async (res: Response): Promise<string | undefined> =>
   ((await res.json()) as ErrorResponse).code;
 
-const entry = (groupId: string, over: object = {}) => ({
+const entry = (ws: { cash: Account }, groupId: string, over: object = {}) => ({
   groupId,
   categoryId: "groceries",
   date: "2026-01-01",
   amountCents: 1234,
   source: "cash",
+  accountId: ws.cash.id,
   ...over,
 });
 
@@ -131,10 +137,10 @@ describe("expense entries", () => {
     const mine = await ws.contributor.json<ExpenseEntry>(
       "POST",
       "/expenses/entries",
-      entry(ws.g1.id, { note: " Dentist " }),
+      entry(ws, ws.g1.id, { note: " Dentist " }),
       201,
     );
-    await ws.other.json("POST", "/expenses/entries", entry(ws.g2.id), 201);
+    await ws.other.json("POST", "/expenses/entries", entry(ws, ws.g2.id), 201);
 
     expect(mine).toEqual({
       id: expect.any(String),
@@ -145,7 +151,7 @@ describe("expense entries", () => {
       amountCents: 1234,
       currency: "EUR",
       source: "cash",
-      bankAccountId: null,
+      accountId: ws.cash.id,
       note: "Dentist",
       plannedPaymentId: null,
       needsConfirmation: false,
@@ -155,8 +161,13 @@ describe("expense entries", () => {
       await ws.admin.json<unknown[]>("GET", "/expenses/entries"),
     ).toHaveLength(2);
     expect(
-      (await ws.viewer.request("POST", "/expenses/entries", entry(ws.g1.id)))
-        .status,
+      (
+        await ws.viewer.request(
+          "POST",
+          "/expenses/entries",
+          entry(ws, ws.g1.id),
+        )
+      ).status,
     ).toBe(403);
   });
 
@@ -175,7 +186,7 @@ describe("expense entries", () => {
       const res = await ws.contributor.request(
         "POST",
         "/expenses/entries",
-        entry(ws.g1.id, over),
+        entry(ws, ws.g1.id, over),
       );
       expect(res.status).toBe(400);
       expect(await codeOf(res)).toBe(code);
@@ -187,7 +198,7 @@ describe("expense entries", () => {
     const created = await ws.contributor.json<ExpenseEntry>(
       "POST",
       "/expenses/entries",
-      entry(ws.g1.id, { categoryId: "travel" }),
+      entry(ws, ws.g1.id, { categoryId: "travel" }),
       201,
     );
     await ws.admin.json("PUT", "/expenses/categories/travel", { hidden: true });
@@ -195,12 +206,12 @@ describe("expense entries", () => {
     const edited = await ws.contributor.json<ExpenseEntry>(
       "PUT",
       `/expenses/entries/${created.id}`,
-      entry(ws.g1.id, { categoryId: "travel", amountCents: 1 }),
+      entry(ws, ws.g1.id, { categoryId: "travel", amountCents: 1 }),
     );
     const moved = await ws.admin.json<ExpenseEntry>(
       "PUT",
       `/expenses/entries/${created.id}`,
-      entry(ws.g1.id, { userId: ws.users.contributor.id }),
+      entry(ws, ws.g1.id, { userId: ws.users.contributor.id }),
     );
 
     expect(edited).toMatchObject({
@@ -219,7 +230,7 @@ describe("expense entries", () => {
     const created = await ws.contributor.json<ExpenseEntry>(
       "POST",
       "/expenses/entries",
-      entry(ws.g1.id),
+      entry(ws, ws.g1.id),
       201,
     );
 

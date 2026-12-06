@@ -25,19 +25,17 @@ const updateCategorySchema = z.object({
   hidden: z.boolean({ error: "errors.hidden" }),
 });
 
-const entrySchema = z
-  .object({
-    groupId: Schemas.groupId,
-    categoryId: z.string({ error: "errors.category" }),
-    date: Schemas.date(),
-    amountCents: Schemas.amountCents,
-    source: Schemas.moneySource,
-    bankAccountId: Schemas.bankAccountId,
-    currency: Schemas.currency,
-    note: Schemas.note,
-    userId: Schemas.recordUserId,
-  })
-  .transform(Schemas.withBankAccount);
+const entrySchema = z.object({
+  groupId: Schemas.groupId,
+  categoryId: z.string({ error: "errors.category" }),
+  date: Schemas.date(),
+  amountCents: Schemas.amountCents,
+  source: Schemas.moneySource,
+  accountId: Schemas.accountId,
+  currency: Schemas.currency,
+  note: Schemas.note,
+  userId: Schemas.recordUserId,
+});
 
 const confirmSchema = z.object({ amountCents: Schemas.amountCents });
 
@@ -50,7 +48,7 @@ const columns = {
   amountCents: expenseEntries.amountCents,
   currency: expenseEntries.currency,
   source: expenseEntries.source,
-  bankAccountId: expenseEntries.bankAccountId,
+  accountId: expenseEntries.accountId,
   note: expenseEntries.note,
   plannedPaymentId: expenseEntries.plannedPaymentId,
   needsConfirmation: expenseEntries.needsConfirmation,
@@ -83,7 +81,8 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
     body: {
       categoryId: string;
       groupId: string;
-      bankAccountId: string | null;
+      source: string;
+      accountId: string;
       currency?: CurrencyCode | undefined;
     },
     existing?: { categoryId: string; currency: string },
@@ -97,7 +96,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
     await assertUsableGroup(db, user, body.groupId);
     return recordCurrency(db, {
       workspaceId: user.workspaceId,
-      accountIds: [body.bankAccountId],
+      sides: [{ source: body.source, accountId: body.accountId }],
       requested: body.currency,
       existing: existing?.currency,
     });
