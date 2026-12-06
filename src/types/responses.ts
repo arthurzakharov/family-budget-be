@@ -69,6 +69,7 @@ export type CurrencyCode =
   | "EUR"
   | "USD"
   | "UAH"
+  | "RUB"
   | "GBP"
   | "CHF"
   | "PLN"

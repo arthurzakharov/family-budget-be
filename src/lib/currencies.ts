@@ -12,6 +12,7 @@ export const CURRENCIES = [
   "EUR",
   "USD",
   "UAH",
+  "RUB",
   "GBP",
   "CHF",
   "PLN",
