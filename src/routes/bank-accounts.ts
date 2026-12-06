@@ -75,7 +75,7 @@ const ACCOUNT_NOT_FOUND = "errors.bankAccountNotFound";
 const TRANSFER_NOT_FOUND = "errors.recordNotFound";
 
 /**
- * Bank accounts and the transfers between them, cash and crypto. Everyone reads the accounts,
+ * Bank accounts and the transfers between them, cash, crypto and the deposit. Everyone reads the accounts,
  * only the admin adds, renames and deletes them; an account a record uses
  * cannot be deleted. Transfers work like other group records: everyone reads
  * them, non-viewers change them, both only within the user's groups.

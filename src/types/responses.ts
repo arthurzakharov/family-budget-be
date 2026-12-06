@@ -213,12 +213,13 @@ export type BankAccount = {
   inUse: boolean;
 };
 
-/** Where a transfer's money left from or arrived: a bank account, cash or crypto. */
-export type TransferSide = "bank" | "cash" | "crypto";
+/** Where a transfer's money left from or arrived: a bank account, cash, crypto or the deposit. */
+export type TransferSide = "bank" | "cash" | "crypto" | "deposit";
 
 /**
- * Money moved between bank accounts, cash and crypto (a withdrawal, money
- * sent to crypto, a crypto payout...); neither income nor expense.
+ * Money moved between bank accounts, cash, crypto and the deposit (a
+ * withdrawal, money sent to crypto, put into the deposit...); neither income
+ * nor expense.
  */
 export type BankTransfer = GroupRecord & {
   fromSide: TransferSide;

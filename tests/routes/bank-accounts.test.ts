@@ -43,9 +43,9 @@ const entry = (groupId: string, over: object = {}) => ({
   ...over,
 });
 
-/** A transfer side: "cash", "crypto" or a bank account's id. */
+/** A transfer side: "cash", "crypto", "deposit" or a bank account's id. */
 const side = (place: string) =>
-  place === "cash" || place === "crypto"
+  ["cash", "crypto", "deposit"].includes(place)
     ? { side: place, accountId: null }
     : { side: "bank", accountId: place };
 
@@ -304,6 +304,7 @@ describe("bank transfers", () => {
         "errors.sameTransferSide",
       ],
       [{ fromSide: "crypto", toSide: "crypto" }, "errors.sameTransferSide"],
+      [{ fromSide: "deposit", toSide: "deposit" }, "errors.sameTransferSide"],
       [{ fromSide: "card" }, "errors.transferSide"],
       [{ fromAccountId: null }, "errors.bankAccount"],
       [{ toAccountId: undefined }, "errors.bankAccount"],
@@ -368,6 +369,18 @@ describe("bank transfers", () => {
       fromSide: "crypto",
       fromAccountId: null,
       toSide: "cash",
+      toAccountId: null,
+    });
+    const intoDeposit = await ws.contributor.json<BankTransfer>(
+      "POST",
+      "/expenses/transfers",
+      transfer(ws.g1.id, ws.revolut.id, "deposit"),
+      201,
+    );
+    expect(intoDeposit).toMatchObject({
+      fromSide: "bank",
+      fromAccountId: ws.revolut.id,
+      toSide: "deposit",
       toAccountId: null,
     });
     expect(deposit).toMatchObject({

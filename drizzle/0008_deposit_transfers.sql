@@ -1,0 +1,1 @@
+ALTER TYPE "public"."transfer_side" ADD VALUE 'deposit';

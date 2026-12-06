@@ -61,8 +61,13 @@ export const categoryKind = pgEnum("category_kind", ["expense", "income"]);
 /** Where an entry's money came from or went to. */
 export const moneySource = pgEnum("money_source", ["bank", "cash"]);
 
-/** Where a transfer's money left from or arrived: a bank account, cash or crypto. */
-export const transferSide = pgEnum("transfer_side", ["bank", "cash", "crypto"]);
+/** Where a transfer's money left from or arrived: a bank account, cash, crypto or the deposit. */
+export const transferSide = pgEnum("transfer_side", [
+  "bank",
+  "cash",
+  "crypto",
+  "deposit",
+]);
 
 /** One household. Logging in finds the workspace by its (unique) email. */
 export const workspaces = pgTable("workspaces", {
@@ -364,9 +369,9 @@ export const expenseEntries = pgTable(
 );
 
 /**
- * Money moved between the workspace's bank accounts, cash and crypto: from
- * one account to another, a cash withdrawal, money sent to crypto or paid out
- * of it... A bank side names its account. It is neither income nor expense,
+ * Money moved between the workspace's bank accounts, cash, crypto and the
+ * deposit: from one account to another, a cash withdrawal, money sent to
+ * crypto or put into the deposit... A bank side names its account. It is neither income nor expense,
  * so the cash flow totals leave it out.
  */
 export const bankTransfers = pgTable(
