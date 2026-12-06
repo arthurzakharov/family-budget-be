@@ -361,15 +361,17 @@ export const expenseEntries = pgTable(
 );
 
 /**
- * Money moved from one of the workspace's bank accounts to another. It is
- * neither income nor expense, so the cash flow totals leave it out.
+ * Money moved between the workspace's bank accounts and cash: from one
+ * account to another, or a cash withdrawal or deposit, where `null` stands
+ * for cash. It is neither income nor expense, so the cash flow totals leave
+ * it out.
  */
 export const bankTransfers = pgTable(
   "bank_transfers",
   {
     ...recordColumns(),
-    fromAccountId: bankAccountId().notNull(),
-    toAccountId: bankAccountId().notNull(),
+    fromAccountId: bankAccountId(),
+    toAccountId: bankAccountId(),
     amountCents: integer().notNull(),
     note: varchar({ length: 200 }).notNull().default(""),
   },
@@ -380,7 +382,8 @@ export const bankTransfers = pgTable(
     ),
     check(
       "bank_transfers_different_accounts",
-      sql`${table.fromAccountId} <> ${table.toAccountId}`,
+      // Also keeps cash from moving to cash.
+      sql`${table.fromAccountId} is distinct from ${table.toAccountId}`,
     ),
     index("bank_transfers_workspace_id_date_idx").on(
       table.workspaceId,

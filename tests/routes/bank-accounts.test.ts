@@ -45,8 +45,8 @@ const entry = (groupId: string, over: object = {}) => ({
 
 const transfer = (
   groupId: string,
-  fromAccountId: string,
-  toAccountId: string,
+  fromAccountId: string | null,
+  toAccountId: string | null,
   over: object = {},
 ) => ({
   groupId,
@@ -288,6 +288,12 @@ describe("bank transfers", () => {
 
     const cases: [object, string][] = [
       [{ toAccountId: sparkasse.id }, "errors.sameBankAccount"],
+      // Cash to cash moves nothing.
+      [{ fromAccountId: null, toAccountId: null }, "errors.sameBankAccount"],
+      [
+        { fromAccountId: undefined, toAccountId: null },
+        "errors.sameBankAccount",
+      ],
       [{ fromAccountId: "nope" }, "errors.bankAccount"],
       [{ toAccountId: elsewhere.revolut.id }, "errors.bankAccount"],
       [{ amountCents: 0 }, "errors.amount"],
@@ -302,6 +308,38 @@ describe("bank transfers", () => {
       expect(res.status).toBe(400);
       expect(await codeOf(res)).toBe(code);
     }
+  });
+
+  test("cash withdrawals and deposits are transfers with cash on one side", async () => {
+    const ws = await withBanks();
+
+    const withdrawal = await ws.contributor.json<BankTransfer>(
+      "POST",
+      "/expenses/transfers",
+      transfer(ws.g1.id, ws.sparkasse.id, null, { amountCents: 20000 }),
+      201,
+    );
+    const deposit = await ws.contributor.json<BankTransfer>(
+      "PUT",
+      `/expenses/transfers/${withdrawal.id}`,
+      transfer(ws.g1.id, null, ws.revolut.id),
+    );
+
+    expect(withdrawal).toMatchObject({
+      fromAccountId: ws.sparkasse.id,
+      toAccountId: null,
+      amountCents: 20000,
+    });
+    expect(deposit).toMatchObject({
+      fromAccountId: null,
+      toAccountId: ws.revolut.id,
+    });
+    // Only the bank side keeps its account from being deleted.
+    expect(
+      byName(await ws.admin.json<BankAccount[]>("GET", "/expenses/banks")).map(
+        (a) => a.inUse,
+      ),
+    ).toEqual([true, false]);
   });
 
   test("edits and deletes visible transfers; others are not found", async () => {

@@ -57,6 +57,8 @@ export async function usedBankAccounts(
   ]);
   return new Set([
     ...[...entries, ...payments].flatMap(({ id }) => (id ? [id] : [])),
-    ...transfers.flatMap(({ from, to }) => [from, to]),
+    ...transfers.flatMap(({ from, to }) =>
+      [from, to].filter((id) => id !== null),
+    ),
   ]);
 }

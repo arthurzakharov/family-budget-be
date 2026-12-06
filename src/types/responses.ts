@@ -213,10 +213,15 @@ export type BankAccount = {
   inUse: boolean;
 };
 
-/** Money moved from one bank account to another; neither income nor expense. */
+/**
+ * Money moved between bank accounts and cash (a withdrawal or a cash
+ * deposit); neither income nor expense.
+ */
 export type BankTransfer = GroupRecord & {
-  fromAccountId: string;
-  toAccountId: string;
+  /** The bank account it left; `null` for cash. */
+  fromAccountId: string | null;
+  /** The bank account it reached; `null` for cash. */
+  toAccountId: string | null;
   /** Positive, in euro cents. */
   amountCents: number;
   note: string;

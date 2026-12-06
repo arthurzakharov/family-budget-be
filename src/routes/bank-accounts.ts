@@ -20,8 +20,9 @@ const transferSchema = z
   .object({
     groupId: Schemas.groupId,
     date: Schemas.date(),
-    fromAccountId: z.uuid({ error: "errors.bankAccount" }),
-    toAccountId: z.uuid({ error: "errors.bankAccount" }),
+    // `null` (or left out) stands for cash.
+    fromAccountId: Schemas.bankAccountId,
+    toAccountId: Schemas.bankAccountId,
     amountCents: Schemas.amountCents,
     note: Schemas.note,
     userId: Schemas.recordUserId,
@@ -46,7 +47,7 @@ const ACCOUNT_NOT_FOUND = "errors.bankAccountNotFound";
 const TRANSFER_NOT_FOUND = "errors.recordNotFound";
 
 /**
- * Bank accounts and the transfers between them. Everyone reads the accounts,
+ * Bank accounts and the transfers between them and cash. Everyone reads the accounts,
  * only the admin adds, renames and deletes them; an account a record uses
  * cannot be deleted. Transfers work like other group records: everyone reads
  * them, non-viewers change them, both only within the user's groups.
@@ -92,7 +93,11 @@ export function createBankAccountRoutes(db: Db) {
 
   async function assertValidTransfer(
     user: CurrentUser,
-    body: { groupId: string; fromAccountId: string; toAccountId: string },
+    body: {
+      groupId: string;
+      fromAccountId: string | null;
+      toAccountId: string | null;
+    },
   ) {
     await assertUsableGroup(db, user, body.groupId);
     await assertBankAccounts(db, user.workspaceId, [
