@@ -72,6 +72,7 @@ describe("bank accounts", () => {
     expect(ws.sparkasse).toEqual({
       id: expect.any(String),
       name: "Sparkasse",
+      currency: "EUR",
       inUse: false,
     });
     const renamed = await ws.admin.json<BankAccount>(
@@ -272,6 +273,7 @@ describe("bank transfers", () => {
       toSide: "bank",
       toAccountId: ws.revolut.id,
       amountCents: 50000,
+      currency: "EUR",
       note: "Pocket money",
     });
     expect(await ws.viewer.json("GET", "/expenses/transfers")).toEqual([

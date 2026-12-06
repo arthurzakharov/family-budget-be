@@ -48,6 +48,7 @@ describe("planned payments", () => {
       groupId: ws.g1.id,
       categoryId: "housing",
       amountCents: 90000,
+      currency: "EUR",
       fixedAmount: true,
       source: "cash",
       bankAccountId: null,

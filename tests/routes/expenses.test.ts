@@ -143,6 +143,7 @@ describe("expense entries", () => {
       date: "2026-01-01",
       categoryId: "groceries",
       amountCents: 1234,
+      currency: "EUR",
       source: "cash",
       bankAccountId: null,
       note: "Dentist",

@@ -44,6 +44,7 @@ describe("deposit transactions", () => {
       date: "2026-01-01",
       type: "deposit",
       amountCents: 36_500_000,
+      currency: "EUR",
     });
     expect(await ws.viewer.json("GET", "/deposit/transactions")).toEqual([
       mine,

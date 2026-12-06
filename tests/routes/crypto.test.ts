@@ -91,6 +91,7 @@ describe("crypto transactions", () => {
       amount: 0.00012345,
       price: 91234.56,
       fee: 0,
+      currency: "EUR",
     });
     expect(await ws.viewer.json("GET", "/crypto/transactions")).toEqual([mine]);
     expect(

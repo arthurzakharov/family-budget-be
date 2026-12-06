@@ -4,7 +4,8 @@
  * After changing this file, run `bun run db:generate` to create a migration.
  *
  * Every record belongs to a workspace (one household). Money amounts are
- * positive integers in euro cents (12.34 € = 1234), never floats. Crypto
+ * positive integers in cents of the record's `currency` (12.34 € = 1234),
+ * never floats. Crypto
  * amounts and prices are `numeric`, since they need fractions of a coin and of
  * a cent.
  */
@@ -26,9 +27,14 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+import type { CurrencyCode } from "@/types/responses";
 
 const createdAt = () =>
   timestamp({ withTimezone: true }).notNull().defaultNow();
+/** An ISO 4217 code; records without one are in euros. */
+const currency = () =>
+  varchar({ length: 3 }).$type<CurrencyCode>().notNull().default("EUR");
+
 const updatedAt = () =>
   timestamp({ withTimezone: true })
     .notNull()
@@ -80,6 +86,8 @@ export const workspaces = pgTable("workspaces", {
   coinPrices: jsonb().$type<Record<string, number>>(),
   /** When `coinPrices` were fetched. */
   coinPricesFetchedAt: timestamp({ withTimezone: true }),
+  /** Currencies the admin turned on besides the euro; `null` until the admin picks. */
+  enabledCurrencies: text().array(),
   /** Category ids (built-in or custom) that cannot be picked for new entries. */
   hiddenCategories: text()
     .array()
@@ -172,6 +180,8 @@ export const depositTransactions = pgTable(
     ...recordColumns(),
     type: depositTransactionType().notNull(),
     amountCents: integer().notNull(),
+    /** For now every deposit is in euros. */
+    currency: currency(),
   },
   (table) => [
     check(
@@ -224,6 +234,8 @@ export const cryptoTransactions = pgTable(
     fee: numeric({ precision: 38, scale: 18, mode: "number" })
       .notNull()
       .default(0),
+    /** The currency of `price` and `fee`; for now always euros. */
+    currency: currency(),
   },
   (table) => [
     check("crypto_transactions_amount_positive", sql`${table.amount} > 0`),
@@ -253,7 +265,10 @@ export const expenseCategories = pgTable(
   ],
 );
 
-/** A bank account money moves through, e.g. "Sparkasse"; names are unique per workspace. */
+/**
+ * A bank account money moves through, e.g. "Sparkasse"; names are unique per
+ * workspace. Its currency is set when it is made and never changes.
+ */
 export const bankAccounts = pgTable(
   "bank_accounts",
   {
@@ -262,6 +277,7 @@ export const bankAccounts = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     name: varchar({ length: 100 }).notNull(),
+    currency: currency(),
     createdAt: createdAt(),
   },
   (table) => [index("bank_accounts_workspace_id_idx").on(table.workspaceId)],
@@ -291,6 +307,8 @@ export const plannedPayments = pgTable(
       .references(() => groups.id, { onDelete: "restrict" }),
     categoryId: varchar({ length: 64 }).notNull(),
     amountCents: integer().notNull(),
+    /** The bank account's currency for bank money. */
+    currency: currency(),
     fixedAmount: boolean().notNull(),
     source: moneySource().notNull(),
     /** Set exactly when `source` is the bank. */
@@ -339,6 +357,8 @@ export const expenseEntries = pgTable(
     ...recordColumns(),
     categoryId: varchar({ length: 64 }).notNull(),
     amountCents: integer().notNull(),
+    /** The bank account's currency for bank money. */
+    currency: currency(),
     source: moneySource().notNull().default("bank"),
     /** Set exactly when `source` is the bank. */
     bankAccountId: bankAccountId(),
@@ -385,6 +405,8 @@ export const bankTransfers = pgTable(
     /** Set exactly when `toSide` is the bank. */
     toAccountId: bankAccountId(),
     amountCents: integer().notNull(),
+    /** Both sides' currency; bank sides must be in it. */
+    currency: currency(),
     note: varchar({ length: 200 }).notNull().default(""),
   },
   (table) => [

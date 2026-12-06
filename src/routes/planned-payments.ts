@@ -10,7 +10,7 @@ import {
 } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
-import { assertBankAccounts } from "@/lib/bank-accounts";
+import { recordCurrency } from "@/lib/currencies";
 import { assertUsableCategory } from "@/lib/categories";
 import { firstOpenDate, makeDueEntries } from "@/lib/planned-payments";
 import { visibleRecord, visibleTo } from "@/lib/records";
@@ -21,6 +21,7 @@ import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
 import type {
+  CurrencyCode,
   ExpenseEntry,
   PlannedPayment,
   UpcomingPayment,
@@ -34,6 +35,7 @@ const paymentSchema = z
     fixedAmount: z.boolean({ error: "errors.fixedAmount" }),
     source: Schemas.moneySource,
     bankAccountId: Schemas.bankAccountId,
+    currency: Schemas.currency,
     note: Schemas.note,
     startDate: Schemas.date(),
     intervalMonths: z.union(
@@ -68,6 +70,7 @@ const columns = {
   groupId: plannedPayments.groupId,
   categoryId: plannedPayments.categoryId,
   amountCents: plannedPayments.amountCents,
+  currency: plannedPayments.currency,
   fixedAmount: plannedPayments.fixedAmount,
   source: plannedPayments.source,
   bankAccountId: plannedPayments.bankAccountId,
@@ -84,6 +87,7 @@ const entryColumns = {
   date: expenseEntries.date,
   categoryId: expenseEntries.categoryId,
   amountCents: expenseEntries.amountCents,
+  currency: expenseEntries.currency,
   source: expenseEntries.source,
   bankAccountId: expenseEntries.bankAccountId,
   note: expenseEntries.note,
@@ -125,17 +129,27 @@ export function createPlannedPaymentRoutes({
 
   async function assertValid(
     user: CurrentUser,
-    body: { categoryId: string; groupId: string; bankAccountId: string | null },
-    existingCategoryId?: string,
-  ) {
+    body: {
+      categoryId: string;
+      groupId: string;
+      bankAccountId: string | null;
+      currency?: CurrencyCode | undefined;
+    },
+    existing?: { categoryId: string; currency: string },
+  ): Promise<CurrencyCode> {
     await assertUsableCategory(
       db,
       user.workspaceId,
       body.categoryId,
-      existingCategoryId,
+      existing?.categoryId,
     );
     await assertUsableGroup(db, user, body.groupId);
-    await assertBankAccounts(db, user.workspaceId, [body.bankAccountId]);
+    return recordCurrency(db, {
+      workspaceId: user.workspaceId,
+      accountIds: [body.bankAccountId],
+      requested: body.currency,
+      existing: existing?.currency,
+    });
   }
 
   const reader = requireUser(db);
@@ -175,6 +189,7 @@ export function createPlannedPaymentRoutes({
                 groupId: p.groupId,
                 categoryId: p.categoryId,
                 amountCents: p.amountCents,
+                currency: p.currency,
                 fixedAmount: p.fixedAmount,
                 source: p.source,
                 bankAccountId: p.bankAccountId,
@@ -194,11 +209,16 @@ export function createPlannedPaymentRoutes({
         async (c) => {
           const { userId, ...body } = c.req.valid("json");
           const user = c.var.user;
-          await assertValid(user, body);
+          const currency = await assertValid(user, body);
           const owner = (await chosenUserId(db, user, userId)) ?? user.id;
           const [created] = await db
             .insert(plannedPayments)
-            .values({ ...body, workspaceId: user.workspaceId, userId: owner })
+            .values({
+              ...body,
+              currency,
+              workspaceId: user.workspaceId,
+              userId: owner,
+            })
             .returning(columns);
           // A payment starting today or earlier makes its entries right away.
           await makeDueEntries(db, user.workspaceId, today());
@@ -214,12 +234,12 @@ export function createPlannedPaymentRoutes({
           const { userId, ...body } = c.req.valid("json");
           const user = c.var.user;
           const existing = await findPayment(user, c.req.param("id"));
-          await assertValid(user, body, existing.categoryId);
+          const currency = await assertValid(user, body, existing);
           // Keeps the user unless the admin picked another one.
           const owner = await chosenUserId(db, user, userId);
           const [updated] = await db
             .update(plannedPayments)
-            .set({ ...body, ...(owner && { userId: owner }) })
+            .set({ ...body, currency, ...(owner && { userId: owner }) })
             .where(eq(plannedPayments.id, existing.id))
             .returning(columns);
           await makeDueEntries(db, user.workspaceId, today());

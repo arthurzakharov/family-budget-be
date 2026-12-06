@@ -5,16 +5,24 @@ import type { Db } from "@/db/client";
 import { bankAccounts, bankTransfers, transferSide } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
-import { assertBankAccounts, usedBankAccounts } from "@/lib/bank-accounts";
+import { usedBankAccounts } from "@/lib/bank-accounts";
+import { recordCurrency } from "@/lib/currencies";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
 import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
-import type { BankAccount, BankTransfer } from "@/types/responses";
+import type {
+  BankAccount,
+  BankTransfer,
+  CurrencyCode,
+} from "@/types/responses";
 
+/** Renaming keeps the currency: an account's currency never changes. */
 const accountSchema = z.object({ name: Schemas.name });
+
+const newAccountSchema = accountSchema.extend({ currency: Schemas.currency });
 
 const side = z.enum(transferSide.enumValues, {
   error: "errors.transferSide",
@@ -29,6 +37,7 @@ const transferSchema = z
     toSide: side,
     toAccountId: Schemas.bankAccountId,
     amountCents: Schemas.amountCents,
+    currency: Schemas.currency,
     note: Schemas.note,
     userId: Schemas.recordUserId,
   })
@@ -68,6 +77,7 @@ const transferColumns = {
   toSide: bankTransfers.toSide,
   toAccountId: bankTransfers.toAccountId,
   amountCents: bankTransfers.amountCents,
+  currency: bankTransfers.currency,
   note: bankTransfers.note,
 };
 
@@ -84,7 +94,11 @@ export function createBankAccountRoutes(db: Db) {
   async function listAccounts(workspaceId: string): Promise<BankAccount[]> {
     const [accounts, used] = await Promise.all([
       db
-        .select({ id: bankAccounts.id, name: bankAccounts.name })
+        .select({
+          id: bankAccounts.id,
+          name: bankAccounts.name,
+          currency: bankAccounts.currency,
+        })
         .from(bankAccounts)
         .where(eq(bankAccounts.workspaceId, workspaceId))
         .orderBy(bankAccounts.createdAt, bankAccounts.id),
@@ -119,19 +133,25 @@ export function createBankAccountRoutes(db: Db) {
     return found;
   }
 
+  /** Throws unless the group is usable; answers with the transfer's currency. */
   async function assertValidTransfer(
     user: CurrentUser,
     body: {
       groupId: string;
       fromAccountId: string | null;
       toAccountId: string | null;
+      currency?: CurrencyCode | undefined;
     },
-  ) {
+    existingCurrency?: string,
+  ): Promise<CurrencyCode> {
     await assertUsableGroup(db, user, body.groupId);
-    await assertBankAccounts(db, user.workspaceId, [
-      body.fromAccountId,
-      body.toAccountId,
-    ]);
+    // Without rates yet, money cannot change currency on the way.
+    return recordCurrency(db, {
+      workspaceId: user.workspaceId,
+      accountIds: [body.fromAccountId, body.toAccountId],
+      requested: body.currency,
+      existing: existingCurrency,
+    });
   }
 
   const admin = requireUser(db, { admin: true });
@@ -145,15 +165,24 @@ export function createBankAccountRoutes(db: Db) {
     .post(
       "/expenses/banks",
       admin,
-      validate("json", accountSchema),
+      validate("json", newAccountSchema),
       async (c) => {
-        const { name } = c.req.valid("json");
+        const { name, currency: requested } = c.req.valid("json");
         const { workspaceId } = c.var.user;
         assertFreeName(await listAccounts(workspaceId), name);
+        const currency = await recordCurrency(db, {
+          workspaceId,
+          accountIds: [],
+          requested,
+        });
         const [created] = await db
           .insert(bankAccounts)
-          .values({ workspaceId, name })
-          .returning({ id: bankAccounts.id, name: bankAccounts.name });
+          .values({ workspaceId, name, currency })
+          .returning({
+            id: bankAccounts.id,
+            name: bankAccounts.name,
+            currency: bankAccounts.currency,
+          });
         return c.json<BankAccount>({ ...created!, inUse: false }, 201);
       },
     )
@@ -200,11 +229,16 @@ export function createBankAccountRoutes(db: Db) {
       async (c) => {
         const { userId, ...body } = c.req.valid("json");
         const user = c.var.user;
-        await assertValidTransfer(user, body);
+        const currency = await assertValidTransfer(user, body);
         const owner = (await chosenUserId(db, user, userId)) ?? user.id;
         const [created] = await db
           .insert(bankTransfers)
-          .values({ ...body, workspaceId: user.workspaceId, userId: owner })
+          .values({
+            ...body,
+            currency,
+            workspaceId: user.workspaceId,
+            userId: owner,
+          })
           .returning(transferColumns);
         return c.json<BankTransfer>(created!, 201);
       },
@@ -217,12 +251,16 @@ export function createBankAccountRoutes(db: Db) {
         const { userId, ...body } = c.req.valid("json");
         const user = c.var.user;
         const existing = await findTransfer(user, c.req.param("id"));
-        await assertValidTransfer(user, body);
+        const currency = await assertValidTransfer(
+          user,
+          body,
+          existing.currency,
+        );
         // Keeps the user unless the admin picked another one.
         const owner = await chosenUserId(db, user, userId);
         const [updated] = await db
           .update(bankTransfers)
-          .set({ ...body, ...(owner && { userId: owner }) })
+          .set({ ...body, currency, ...(owner && { userId: owner }) })
           .where(eq(bankTransfers.id, existing.id))
           .returning(transferColumns);
         return c.json<BankTransfer>(updated!);

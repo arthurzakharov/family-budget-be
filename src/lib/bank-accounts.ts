@@ -1,37 +1,6 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import {
-  bankAccounts,
-  bankTransfers,
-  expenseEntries,
-  plannedPayments,
-} from "@/db/schema";
-import { ApiError } from "@/errors";
-
-/**
- * Throws 400 `errors.bankAccount` unless every given account is one of the
- * workspace's; `null` (cash) is always fine.
- */
-export async function assertBankAccounts(
-  db: Db,
-  workspaceId: string,
-  ids: (string | null)[],
-): Promise<void> {
-  const wanted = [...new Set(ids.filter((id) => id !== null))];
-  if (wanted.length === 0) return;
-  const found = await db
-    .select({ id: bankAccounts.id })
-    .from(bankAccounts)
-    .where(
-      and(
-        eq(bankAccounts.workspaceId, workspaceId),
-        inArray(bankAccounts.id, wanted),
-      ),
-    );
-  if (found.length !== wanted.length) {
-    throw new ApiError(400, "errors.bankAccount");
-  }
-}
+import { bankTransfers, expenseEntries, plannedPayments } from "@/db/schema";
 
 /** Ids of the workspace's bank accounts that some record uses. */
 export async function usedBankAccounts(

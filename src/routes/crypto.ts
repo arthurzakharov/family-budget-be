@@ -53,6 +53,7 @@ const columns = {
   amount: cryptoTransactions.amount,
   price: cryptoTransactions.price,
   fee: cryptoTransactions.fee,
+  currency: cryptoTransactions.currency,
 };
 
 const NOT_FOUND = "errors.transactionNotFound";

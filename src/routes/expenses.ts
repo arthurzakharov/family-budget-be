@@ -5,7 +5,7 @@ import type { Db } from "@/db/client";
 import { expenseCategories, expenseEntries, workspaces } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
-import { assertBankAccounts } from "@/lib/bank-accounts";
+import { recordCurrency } from "@/lib/currencies";
 import { assertUsableCategory, workspaceCategories } from "@/lib/categories";
 import { makeDueEntries } from "@/lib/planned-payments";
 import { visibleRecord, visibleTo } from "@/lib/records";
@@ -14,7 +14,7 @@ import type { CurrentUser } from "@/lib/sessions";
 import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
-import type { Category, ExpenseEntry } from "@/types/responses";
+import type { Category, CurrencyCode, ExpenseEntry } from "@/types/responses";
 
 const createCategorySchema = z.object({
   name: Schemas.name,
@@ -33,6 +33,7 @@ const entrySchema = z
     amountCents: Schemas.amountCents,
     source: Schemas.moneySource,
     bankAccountId: Schemas.bankAccountId,
+    currency: Schemas.currency,
     note: Schemas.note,
     userId: Schemas.recordUserId,
   })
@@ -47,6 +48,7 @@ const columns = {
   date: expenseEntries.date,
   categoryId: expenseEntries.categoryId,
   amountCents: expenseEntries.amountCents,
+  currency: expenseEntries.currency,
   source: expenseEntries.source,
   bankAccountId: expenseEntries.bankAccountId,
   note: expenseEntries.note,
@@ -78,17 +80,27 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
    */
   async function assertValid(
     user: CurrentUser,
-    body: { categoryId: string; groupId: string; bankAccountId: string | null },
-    existingCategoryId?: string,
-  ) {
+    body: {
+      categoryId: string;
+      groupId: string;
+      bankAccountId: string | null;
+      currency?: CurrencyCode | undefined;
+    },
+    existing?: { categoryId: string; currency: string },
+  ): Promise<CurrencyCode> {
     await assertUsableCategory(
       db,
       user.workspaceId,
       body.categoryId,
-      existingCategoryId,
+      existing?.categoryId,
     );
     await assertUsableGroup(db, user, body.groupId);
-    await assertBankAccounts(db, user.workspaceId, [body.bankAccountId]);
+    return recordCurrency(db, {
+      workspaceId: user.workspaceId,
+      accountIds: [body.bankAccountId],
+      requested: body.currency,
+      existing: existing?.currency,
+    });
   }
 
   async function findEntry(user: CurrentUser, id: string) {
@@ -170,11 +182,16 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
         async (c) => {
           const { userId, ...body } = c.req.valid("json");
           const user = c.var.user;
-          await assertValid(user, body);
+          const currency = await assertValid(user, body);
           const owner = (await chosenUserId(db, user, userId)) ?? user.id;
           const [created] = await db
             .insert(expenseEntries)
-            .values({ ...body, workspaceId: user.workspaceId, userId: owner })
+            .values({
+              ...body,
+              currency,
+              workspaceId: user.workspaceId,
+              userId: owner,
+            })
             .returning(columns);
           return c.json<ExpenseEntry>(created!, 201);
         },
@@ -187,7 +204,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
           const { userId, ...body } = c.req.valid("json");
           const user = c.var.user;
           const existing = await findEntry(user, c.req.param("id"));
-          await assertValid(user, body, existing.categoryId);
+          const currency = await assertValid(user, body, existing);
           // Keeps the user unless the admin picked another one.
           const owner = await chosenUserId(db, user, userId);
           // Saving an entry confirms its amount.
@@ -195,6 +212,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
             .update(expenseEntries)
             .set({
               ...body,
+              currency,
               needsConfirmation: false,
               ...(owner && { userId: owner }),
             })

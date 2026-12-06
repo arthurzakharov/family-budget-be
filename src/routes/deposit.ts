@@ -54,6 +54,7 @@ const transactionColumns = {
   date: depositTransactions.date,
   type: depositTransactions.type,
   amountCents: depositTransactions.amountCents,
+  currency: depositTransactions.currency,
 };
 
 const rateColumns = {

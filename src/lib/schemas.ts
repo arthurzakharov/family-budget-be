@@ -3,6 +3,7 @@
  * frontend shows; the first issue's message becomes `ErrorResponse.code`.
  */
 import { z } from "zod";
+import { CURRENCIES } from "@/lib/currencies";
 
 export const MIN_PASSWORD_LENGTH = 6;
 
@@ -77,6 +78,11 @@ export function withBankAccount<
   }
   return value.source === "bank" ? value : { ...value, bankAccountId: null };
 }
+
+/** A record's currency; left out, bank money takes its account's and cash the default. */
+export const currency = z
+  .enum(CURRENCIES, { error: "errors.currency" })
+  .optional();
 
 /** Free text on a record; empty unless given. */
 export const note = z

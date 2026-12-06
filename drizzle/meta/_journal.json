@@ -64,6 +64,13 @@
       "when": 1796571505622,
       "tag": "0008_deposit_transfers",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796573087690,
+      "tag": "0009_currencies",
+      "breakpoints": true
     }
   ]
 }

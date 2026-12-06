@@ -64,6 +64,27 @@ export type Group = {
   name: string;
 };
 
+/** A currency the admin can turn on, by ISO 4217 code; EUR is the default. */
+export type CurrencyCode =
+  | "EUR"
+  | "USD"
+  | "UAH"
+  | "GBP"
+  | "CHF"
+  | "PLN"
+  | "CZK"
+  | "HUF"
+  | "RON"
+  | "BGN"
+  | "SEK"
+  | "NOK"
+  | "DKK"
+  | "TRY"
+  | "CAD"
+  | "AUD"
+  | "JPY"
+  | "CNY";
+
 /** Fields every group record has. */
 type GroupRecord = {
   id: string;
@@ -82,6 +103,8 @@ export type DepositTransaction = GroupRecord & {
   type: DepositTransactionType;
   /** Positive, in euro cents. */
   amountCents: number;
+  /** For now always EUR. */
+  currency: CurrencyCode;
 };
 
 /** The deposit's yearly interest rate over a period. */
@@ -188,6 +211,8 @@ export type CryptoTransaction = GroupRecord & {
   price: number;
   /** What the exchange charged, in euros; 0 when there was none. */
   fee: number;
+  /** The currency of `price` and `fee`; for now always EUR. */
+  currency: CurrencyCode;
 };
 
 export type CategoryKind = "expense" | "income";
@@ -209,6 +234,8 @@ export type MoneySource = "bank" | "cash";
 export type BankAccount = {
   id: string;
   name: string;
+  /** Set when the account is made; never changes. */
+  currency: CurrencyCode;
   /** Whether any entry, planned payment or transfer uses it; then it cannot be deleted. */
   inUse: boolean;
 };
@@ -228,16 +255,20 @@ export type BankTransfer = GroupRecord & {
   toSide: TransferSide;
   /** The bank account it reached when `toSide` is the bank, otherwise `null`. */
   toAccountId: string | null;
-  /** Positive, in euro cents. */
+  /** Positive, in cents of `currency`. */
   amountCents: number;
+  /** Bank sides are in this currency. */
+  currency: CurrencyCode;
   note: string;
 };
 
 /** One expense or income; the category's kind gives the direction. */
 export type ExpenseEntry = GroupRecord & {
   categoryId: string;
-  /** Positive, in euro cents. */
+  /** Positive, in cents of `currency`. */
   amountCents: number;
+  /** The bank account's currency for bank money. */
+  currency: CurrencyCode;
   source: MoneySource;
   /** The bank account for bank money; `null` for cash. */
   bankAccountId: string | null;
@@ -262,8 +293,10 @@ export type PlannedPayment = {
   userId: string | null;
   groupId: string;
   categoryId: string;
-  /** Positive, in euro cents; only an estimate unless `fixedAmount`. */
+  /** Positive, in cents of `currency`; only an estimate unless `fixedAmount`. */
   amountCents: number;
+  /** The bank account's currency for bank money. */
+  currency: CurrencyCode;
   /** Whether every payment is this amount; otherwise each entry asks to confirm it. */
   fixedAmount: boolean;
   source: MoneySource;
@@ -283,6 +316,7 @@ export type UpcomingPayment = Pick<
   | "groupId"
   | "categoryId"
   | "amountCents"
+  | "currency"
   | "fixedAmount"
   | "source"
   | "bankAccountId"
