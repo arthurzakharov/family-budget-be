@@ -460,9 +460,15 @@ export const transfers = pgTable(
     /** Both sides' currency; accounts must be in it. */
     currency: currency(),
     note: varchar({ length: 200 }).notNull().default(""),
+    /** A fingerprint of the statement row an imported transfer came from (see `expenseEntries.importKey`); `null` for others. */
+    importKey: varchar({ length: 64 }),
   },
   (table) => [
     check("transfers_amount_cents_positive", sql`${table.amountCents} > 0`),
+    uniqueIndex("transfers_workspace_id_import_key_idx").on(
+      table.workspaceId,
+      table.importKey,
+    ),
     check(
       "transfers_from_account",
       sql`(${table.fromSide} in ('bank', 'cash')) = (${table.fromAccountId} is not null)`,

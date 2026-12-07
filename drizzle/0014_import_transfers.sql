@@ -1,0 +1,2 @@
+ALTER TABLE "transfers" ADD COLUMN "import_key" varchar(64);--> statement-breakpoint
+CREATE UNIQUE INDEX "transfers_workspace_id_import_key_idx" ON "transfers" USING btree ("workspace_id","import_key");

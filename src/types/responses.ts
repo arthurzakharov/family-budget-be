@@ -277,11 +277,13 @@ export type ImportPreview = {
   format: ImportFormat | null;
   /** The statement's column names, as in its first line. */
   columns: string[];
-  /** Rows that become entries. */
+  /** Rows that become entries or transfers. */
   rows: number;
+  /** Of `rows`, those that become transfers (e.g. top-ups from another account of the household). */
+  transfers: number;
   /** Rows that never become entries (e.g. not completed, or zero). */
   skipped: number;
-  /** Of `rows`, those already imported into the account, when one was given. */
+  /** Of `rows`, those imported before, when an account was given (see `ImportResult.duplicates`). */
   duplicates: number;
   /** The currencies of `rows`; an account in another one cannot take them. */
   currencies: CurrencyCode[];
@@ -295,7 +297,9 @@ export type ImportResult = {
   format: ImportFormat;
   /** New entries. */
   added: number;
-  /** Rows already imported into the account before. */
+  /** New transfers. */
+  transfers: number;
+  /** Rows imported before (into the account, or as transfers into the workspace). */
   duplicates: number;
   /** Rows that never become entries. */
   skipped: number;

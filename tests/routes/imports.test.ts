@@ -8,6 +8,7 @@ import type {
   ImportPreview,
   ImportResult,
   Place,
+  Transfer,
 } from "@/types/responses";
 import { setupWorkspace } from "@tests/helpers/api";
 import { createTestDb } from "@tests/helpers/db";
@@ -24,7 +25,7 @@ const HEADER =
   "Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance";
 const ROWS = [
   "Card Payment,Current,2026-11-01 10:00:00,2026-11-02 09:00:00,Rewe,-12.34,0.00,EUR,COMPLETED,100",
-  "Topup,Current,2026-11-03 10:00:00,2026-11-03 10:00:01,Employer,1000,0,EUR,COMPLETED,1100",
+  "Transfer,Current,2026-11-03 10:00:00,2026-11-03 10:00:01,Employer,1000,0,EUR,COMPLETED,1100",
   "Card Payment,Current,2026-11-04 10:00:00,2026-11-04 10:00:00,REWE,-5,0,EUR,COMPLETED,1095",
   "Card Payment,Current,2026-11-05 10:00:00,,Declined,-5,0,EUR,DECLINED,",
 ];
@@ -60,6 +61,7 @@ describe("statement imports", () => {
       format: "revolut",
       columns: HEADER.split(","),
       rows: 3,
+      transfers: 0,
       skipped: 1,
       duplicates: 0,
       currencies: ["EUR"],
@@ -106,6 +108,7 @@ describe("statement imports", () => {
     expect(result).toEqual({
       format: "revolut",
       added: 3,
+      transfers: 0,
       duplicates: 0,
       skipped: 1,
       uncategorized: 1,
@@ -308,9 +311,132 @@ describe("statement imports", () => {
     expect(result).toEqual({
       format: "revolut",
       added: 0,
+      transfers: 0,
       duplicates: 0,
       skipped: 1,
       uncategorized: 0,
     });
+  });
+
+  test("top-ups become transfers from the other account, once", async () => {
+    const ws = await setupWorkspace(db);
+    const bank = await ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      { name: "Sparkasse", kind: "bank" },
+      201,
+    );
+    const rows = [
+      ROWS[0]!,
+      "Topup,Current,2026-11-06 10:00:00,2026-11-06 10:00:00,Top-up by *1234,50,0,EUR,COMPLETED,150",
+      "Topup,Current,2026-11-07 10:00:00,2026-11-07 10:00:00,Top-up reversal,-20,0,EUR,COMPLETED,130",
+    ];
+    const fields = {
+      accountId: ws.cash.id,
+      transferAccountId: bank.id,
+      groupId: ws.g1.id,
+    };
+
+    const preview = await ws.contributor.json<ImportPreview>(
+      "POST",
+      "/expenses/imports/preview",
+      form({ file: statement(...rows), accountId: ws.cash.id }),
+    );
+    const result = await ws.contributor.json<ImportResult>(
+      "POST",
+      "/expenses/imports",
+      form({ file: statement(...rows), ...fields }),
+      201,
+    );
+    const again = await ws.contributor.json<ImportResult>(
+      "POST",
+      "/expenses/imports",
+      form({ file: statement(...rows), ...fields }),
+      201,
+    );
+    const previewAgain = await ws.contributor.json<ImportPreview>(
+      "POST",
+      "/expenses/imports/preview",
+      form({ file: statement(...rows), accountId: ws.cash.id }),
+    );
+
+    expect(preview).toMatchObject({ rows: 3, transfers: 2, duplicates: 0 });
+    expect(result).toMatchObject({ added: 1, transfers: 2, duplicates: 0 });
+    expect(again).toMatchObject({ added: 0, transfers: 0, duplicates: 3 });
+    expect(previewAgain.duplicates).toBe(3);
+    const moved = await ws.contributor.json<Transfer[]>(
+      "GET",
+      "/expenses/transfers",
+    );
+    expect(moved.map(({ id: _id, ...t }) => t)).toEqual([
+      {
+        userId: ws.users.contributor.id,
+        groupId: ws.g1.id,
+        date: "2026-11-06",
+        fromSide: "bank",
+        fromAccountId: bank.id,
+        toSide: "cash",
+        toAccountId: ws.cash.id,
+        amountCents: 5000,
+        currency: "EUR",
+        note: "",
+      },
+      expect.objectContaining({
+        fromAccountId: ws.cash.id,
+        toAccountId: bank.id,
+        amountCents: 2000,
+      }),
+    ]);
+    // Top-ups make no places.
+    expect(
+      (await ws.admin.json<Place[]>("GET", "/expenses/places")).map(
+        (p) => p.name,
+      ),
+    ).toEqual(["Rewe"]);
+  });
+
+  test("top-ups need another account in the same currency", async () => {
+    const ws = await setupWorkspace(db);
+    await ws.admin.json("PUT", "/currencies", { enabled: ["EUR", "USD"] });
+    const usd = await ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      { name: "Dollars", kind: "bank", currency: "USD" },
+      201,
+    );
+    const ok = {
+      file: statement(
+        "Topup,Current,2026-11-06 10:00:00,2026-11-06 10:00:00,Top-up,50,0,EUR,COMPLETED,150",
+      ),
+      accountId: ws.cash.id,
+      groupId: ws.g1.id,
+    };
+
+    const cases: [Record<string, string | File | undefined>, string][] = [
+      [ok, "errors.importTransferAccount"],
+      [
+        { ...ok, transferAccountId: ws.cash.id },
+        "errors.importTransferAccount",
+      ],
+      [{ ...ok, transferAccountId: "nope" }, "errors.importTransferAccount"],
+      [{ ...ok, transferAccountId: usd.id }, "errors.importCurrency"],
+      [{ ...ok, transferAccountId: crypto.randomUUID() }, "errors.account"],
+    ];
+    for (const [fields, code] of cases) {
+      const res = await ws.contributor.request(
+        "POST",
+        "/expenses/imports",
+        form(fields),
+      );
+      expect(await codeOf(res)).toBe(code);
+    }
+    // A statement of top-ups only has no entries to look for.
+    expect(
+      await ws.contributor.json<ImportPreview>(
+        "POST",
+        "/expenses/imports/preview",
+        form({ file: ok.file, accountId: ws.cash.id }),
+      ),
+    ).toMatchObject({ rows: 1, transfers: 1, duplicates: 0 });
   });
 });

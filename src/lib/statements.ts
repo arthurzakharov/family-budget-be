@@ -20,6 +20,11 @@ export type StatementRow = {
   currency: CurrencyCode;
   /** Where the money went or came from; "" when the row does not say. */
   place: string;
+  /**
+   * Money moved between the household's own accounts (e.g. a top-up from
+   * another bank), which becomes a transfer instead of income or an expense.
+   */
+  transfer: boolean;
   /** A fingerprint of the row (see `expenseEntries.importKey`). */
   key: string;
 };
@@ -53,7 +58,8 @@ const isCurrency = (code: string): code is CurrencyCode =>
 /**
  * Revolut's account statement (CSV export). Only completed rows count; the
  * fee is taken off the amount, and the sign gives the direction. The
- * description (the shop, the sender...) becomes the entry's place.
+ * description (the shop, the sender...) becomes the entry's place. Top-ups
+ * bring in money from the household's other accounts, so they are transfers.
  */
 const revolut: Format = {
   id: "revolut",
@@ -86,6 +92,7 @@ const revolut: Format = {
       amountCents: Math.abs(net),
       currency,
       place: (row.Description ?? "").trim().slice(0, 100),
+      transfer: row.Type === "Topup",
     };
   },
 };

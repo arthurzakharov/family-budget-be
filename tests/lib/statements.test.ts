@@ -32,6 +32,7 @@ describe("readStatement", () => {
         amountCents: 1234,
         currency: "EUR",
         place: "Rewe",
+        transfer: false,
       },
       {
         date: "2026-11-03",
@@ -40,6 +41,7 @@ describe("readStatement", () => {
         amountCents: 99850,
         currency: "EUR",
         place: "Salary",
+        transfer: true,
       },
       {
         date: "2026-11-04",
@@ -48,6 +50,7 @@ describe("readStatement", () => {
         amountCents: 500,
         currency: "EUR",
         place: "Lidl",
+        transfer: false,
       },
       {
         date: "2026-11-05",
@@ -56,6 +59,7 @@ describe("readStatement", () => {
         amountCents: 100,
         currency: "EUR",
         place: "",
+        transfer: false,
       },
     ]);
     expect(statement.rows[0]!.key).toMatch(/^[0-9a-f]{64}$/);
