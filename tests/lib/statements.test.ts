@@ -12,7 +12,7 @@ describe("readStatement", () => {
       revolut(
         "Card Payment,Current,2026-11-01 10:00:00,2026-11-02 09:00:00, Rewe ,-12.34,0.00,EUR,COMPLETED,100",
         "Topup,Current,2026-11-03 10:00:00,2026-11-03 10:00:01,Salary,1000,1.50,eur,COMPLETED,1098.5",
-        "Card Payment,Current,2026-11-04 10:00:00,,Lidl,-5,0,EUR,COMPLETED,1093.5",
+        "Card Payment,Current,2026-11-04T10:00,,Lidl,-5,0,EUR,COMPLETED,1093.5",
         "Card Payment,Current,2026-11-04 10:00:00,,Pending,-5,0,EUR,PENDING,",
         "Card Payment,Current,2026-11-04 10:00:00,,Zero,-1,-1,EUR,COMPLETED,",
         "Card Payment,Current,2026-11-04 10:00:00,,Bad,abc,0,EUR,COMPLETED,",
@@ -33,6 +33,8 @@ describe("readStatement", () => {
         currency: "EUR",
         place: "Rewe",
         transfer: false,
+        startedAt: "2026-11-01 10:00:00",
+        completedAt: "2026-11-02 09:00:00",
       },
       {
         date: "2026-11-03",
@@ -42,6 +44,8 @@ describe("readStatement", () => {
         currency: "EUR",
         place: "Salary",
         transfer: true,
+        startedAt: "2026-11-03 10:00:00",
+        completedAt: "2026-11-03 10:00:01",
       },
       {
         date: "2026-11-04",
@@ -51,6 +55,9 @@ describe("readStatement", () => {
         currency: "EUR",
         place: "Lidl",
         transfer: false,
+        // Seconds default to 0; no completion time.
+        startedAt: "2026-11-04 10:00:00",
+        completedAt: null,
       },
       {
         date: "2026-11-05",
@@ -60,6 +67,8 @@ describe("readStatement", () => {
         currency: "EUR",
         place: "",
         transfer: false,
+        startedAt: "2026-11-05 10:00:00",
+        completedAt: null,
       },
     ]);
     expect(statement.rows[0]!.key).toMatch(/^[0-9a-f]{64}$/);

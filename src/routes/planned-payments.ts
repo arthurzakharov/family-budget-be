@@ -94,6 +94,8 @@ const entryColumns = {
   placeId: expenseEntries.placeId,
   plannedPaymentId: expenseEntries.plannedPaymentId,
   needsConfirmation: expenseEntries.needsConfirmation,
+  startedAt: expenseEntries.startedAt,
+  completedAt: expenseEntries.completedAt,
 };
 
 const NOT_FOUND = "errors.plannedPaymentNotFound";

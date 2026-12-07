@@ -349,6 +349,8 @@ export function createImportRoutes(db: Db) {
                     accountId: account.id,
                     placeId: placeIds.get(r.place.toLowerCase())!,
                     importKey: r.key,
+                    startedAt: r.startedAt,
+                    completedAt: r.completedAt,
                   })),
                 )
                 .onConflictDoNothing()

@@ -401,6 +401,13 @@ export type ExpenseEntry = GroupRecord & {
   plannedPaymentId: string | null;
   /** Made from a planned payment without a fixed amount, and nobody has confirmed the amount yet. */
   needsConfirmation: boolean;
+  /**
+   * When an imported payment started and was completed, `YYYY-MM-DD HH:MM:SS`
+   * in the bank's local time; `null` for entries added by hand or when the
+   * statement does not say.
+   */
+  startedAt: string | null;
+  completedAt: string | null;
 };
 
 /** How often a planned payment repeats, in months. */

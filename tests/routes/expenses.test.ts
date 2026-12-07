@@ -201,6 +201,8 @@ describe("expense entries", () => {
       placeId: null,
       plannedPaymentId: null,
       needsConfirmation: false,
+      startedAt: null,
+      completedAt: null,
     });
     expect(await ws.viewer.json("GET", "/expenses/entries")).toEqual([mine]);
     expect(

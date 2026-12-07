@@ -25,6 +25,9 @@ export type StatementRow = {
    * another bank), which becomes a transfer instead of income or an expense.
    */
   transfer: boolean;
+  /** When the payment started and was completed, `YYYY-MM-DD HH:MM:SS`; `null` when the row does not say. */
+  startedAt: string | null;
+  completedAt: string | null;
   /** A fingerprint of the row (see `expenseEntries.importKey`). */
   key: string;
 };
@@ -43,6 +46,13 @@ type Format = {
 };
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const MOMENT = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2})?/;
+
+/** A date and time like `2026-11-02 09:00:00` (seconds optional), or `null`. */
+function toMoment(text: string | undefined): string | null {
+  const match = MOMENT.exec((text ?? "").trim());
+  return match ? `${match[1]} ${match[2]}${match[3] ?? ":00"}` : null;
+}
 
 /** Whole cents of a decimal like `-12.34`; `null` when it is not a number. */
 function toCents(text: string | undefined): number | null {
@@ -93,6 +103,8 @@ const revolut: Format = {
       currency,
       place: (row.Description ?? "").trim().slice(0, 100),
       transfer: row.Type === "Topup",
+      startedAt: toMoment(row["Started Date"]),
+      completedAt: toMoment(row["Completed Date"]),
     };
   },
 };

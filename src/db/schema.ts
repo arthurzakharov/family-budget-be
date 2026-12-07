@@ -419,6 +419,9 @@ export const expenseEntries = pgTable(
     needsConfirmation: boolean().notNull().default(false),
     /** A fingerprint of the statement row an imported entry came from; `null` for others. */
     importKey: varchar({ length: 64 }),
+    /** When the bank says the payment started and was completed (the bank's local time); `null` when not imported or not said. */
+    startedAt: timestamp({ mode: "string" }),
+    completedAt: timestamp({ mode: "string" }),
   },
   (table) => [
     check(
