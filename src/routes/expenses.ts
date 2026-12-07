@@ -7,6 +7,7 @@ import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
 import { recordCurrency } from "@/lib/currencies";
 import { assertUsableCategory, workspaceCategories } from "@/lib/categories";
+import { findLikeEntries } from "@/lib/lookalikes";
 import { placeIdFor, rememberCategory } from "@/lib/places";
 import { makeDueEntries } from "@/lib/planned-payments";
 import { visibleRecord, visibleTo } from "@/lib/records";
@@ -38,6 +39,11 @@ const entrySchema = z.object({
   /** The place's name; a new name makes a new place. */
   place: Schemas.placeName,
   userId: Schemas.recordUserId,
+  /**
+   * Adds the entry even if one with its day, kind, place and amount is there
+   * already (see POST). Ignored when editing.
+   */
+  allowDuplicate: z.boolean({ error: "errors.allowDuplicate" }).optional(),
 });
 
 const confirmSchema = z.object({ amountCents: Schemas.amountCents });
@@ -70,7 +76,10 @@ type ExpenseRoutesParams = {
 /**
  * Expenses and income (the cash flow). Everyone reads the categories, only
  * the admin creates, hides and shows them. Reading entries is for everyone,
- * changes need a non-viewer; both only within the user's groups. Planned
+ * changes need a non-viewer; both only within the user's groups. Adding an
+ * entry that looks like one already there (same day, kind, place, amount)
+ * answers 409 `errors.duplicateEntry` unless `allowDuplicate` says it is a
+ * separate payment. Planned
  * payments that have come due become entries before entries are read.
  */
 export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
@@ -199,9 +208,24 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
         editor,
         validate("json", entrySchema),
         async (c) => {
-          const { userId, place, ...body } = c.req.valid("json");
+          const { userId, place, allowDuplicate, ...body } =
+            c.req.valid("json");
           const user = c.var.user;
           const { currency, category } = await assertValid(user, body);
+          if (!allowDuplicate) {
+            const [matches] = await findLikeEntries(db, user, [
+              {
+                date: body.date,
+                kind: category.kind,
+                amountCents: body.amountCents,
+                currency,
+                place,
+              },
+            ]);
+            if (matches!.length > 0) {
+              throw new ApiError(409, "errors.duplicateEntry");
+            }
+          }
           const owner = (await chosenUserId(db, user, userId)) ?? user.id;
           const placeId = await resolvePlace(user, place, category);
           const [created] = await db
@@ -223,7 +247,12 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
         editor,
         validate("json", entrySchema),
         async (c) => {
-          const { userId, place, ...body } = c.req.valid("json");
+          const {
+            userId,
+            place,
+            allowDuplicate: _,
+            ...body
+          } = c.req.valid("json");
           const user = c.var.user;
           const existing = await findEntry(user, c.req.param("id"));
           const { currency, category } = await assertValid(

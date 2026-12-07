@@ -288,7 +288,11 @@ describe("accounts", () => {
     const byCash = await ws.contributor.json<ExpenseEntry>(
       "POST",
       "/expenses/entries",
-      entry(ws.g1.id, { source: "cash", accountId: ws.cash.id }),
+      entry(ws.g1.id, {
+        source: "cash",
+        accountId: ws.cash.id,
+        allowDuplicate: true,
+      }),
       201,
     );
     expect(byCash).toMatchObject({ source: "cash", accountId: ws.cash.id });

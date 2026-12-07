@@ -181,7 +181,11 @@ describe("currencies", () => {
     const cash = await ws.contributor.json<ExpenseEntry>(
       "POST",
       "/expenses/entries",
-      entry(ws.g1.id, { source: "cash", accountId: ws.cashUah.id }),
+      entry(ws.g1.id, {
+        source: "cash",
+        accountId: ws.cashUah.id,
+        allowDuplicate: true,
+      }),
       201,
     );
     expect(cash.currency).toBe("UAH");

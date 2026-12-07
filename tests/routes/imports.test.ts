@@ -34,10 +34,10 @@ const statement = (...rows: string[]) =>
     type: "text/csv",
   });
 
-const form = (fields: Record<string, string | File | undefined>) => {
+const form = (fields: Record<string, string | string[] | File | undefined>) => {
   const data = new FormData();
   for (const [name, value] of Object.entries(fields)) {
-    if (value !== undefined) data.append(name, value);
+    for (const one of [value ?? []].flat()) data.append(name, one);
   }
   return data;
 };
@@ -64,6 +64,7 @@ describe("statement imports", () => {
       transfers: 0,
       skipped: 1,
       duplicates: 0,
+      suspects: [],
       currencies: ["EUR"],
       from: "2026-11-02",
       till: "2026-11-04",
@@ -438,5 +439,195 @@ describe("statement imports", () => {
         form({ file: ok.file, accountId: ws.cash.id }),
       ),
     ).toMatchObject({ rows: 1, transfers: 1, duplicates: 0 });
+  });
+});
+
+describe("duplicates", () => {
+  test("overlapping statements add each row once", async () => {
+    const ws = await setupWorkspace(db);
+    const fields = { accountId: ws.cash.id, groupId: ws.g1.id };
+    await ws.contributor.json(
+      "POST",
+      "/expenses/imports",
+      form({ file: statement(ROWS[0]!, ROWS[1]!), ...fields }),
+      201,
+    );
+
+    const later = statement(ROWS[1]!, ROWS[2]!);
+    const preview = await ws.contributor.json<ImportPreview>(
+      "POST",
+      "/expenses/imports/preview",
+      form({ file: later, accountId: ws.cash.id }),
+    );
+    const result = await ws.contributor.json<ImportResult>(
+      "POST",
+      "/expenses/imports",
+      form({ file: later, ...fields }),
+      201,
+    );
+
+    expect(preview).toMatchObject({ rows: 2, duplicates: 1, suspects: [] });
+    expect(result).toMatchObject({ added: 1, duplicates: 1 });
+  });
+
+  test("rows like entries added by hand wait for the user to keep them", async () => {
+    const ws = await setupWorkspace(db);
+    const byHand = (over: object) =>
+      ws.contributor.json<ExpenseEntry>(
+        "POST",
+        "/expenses/entries",
+        {
+          groupId: ws.g1.id,
+          categoryId: "groceries",
+          date: "2026-11-02",
+          amountCents: 1234,
+          source: "cash",
+          accountId: ws.cash.id,
+          ...over,
+        },
+        201,
+      );
+    const rewe = await byHand({ place: "rewe", note: "by hand" });
+    const unnamed = await byHand({ date: "2026-11-08", amountCents: 700 });
+    // Another kind is another payment.
+    await byHand({
+      categoryId: "salary",
+      date: "2026-11-04",
+      amountCents: 500,
+    });
+    const rows = [
+      ...ROWS,
+      "Card Payment,Current,2026-11-08 10:00:00,2026-11-08 10:00:00,,-7,0,EUR,COMPLETED,1",
+    ];
+
+    const preview = await ws.contributor.json<ImportPreview>(
+      "POST",
+      "/expenses/imports/preview",
+      form({ file: statement(...rows), accountId: ws.cash.id }),
+    );
+    const blind = await ws.contributor.json<ImportPreview>(
+      "POST",
+      "/expenses/imports/preview",
+      form({ file: statement(...rows) }),
+    );
+
+    const suspect = {
+      key: expect.any(String),
+      kind: "expense" as const,
+      currency: "EUR" as const,
+      transfer: false,
+    };
+    expect(preview.suspects).toEqual([
+      {
+        ...suspect,
+        date: "2026-11-02",
+        amountCents: 1234,
+        place: "Rewe",
+        matches: [
+          { id: rewe.id, userId: ws.users.contributor.id, note: "by hand" },
+        ],
+      },
+      {
+        ...suspect,
+        date: "2026-11-08",
+        amountCents: 700,
+        place: "",
+        matches: [
+          { id: unnamed.id, userId: ws.users.contributor.id, note: "" },
+        ],
+      },
+    ]);
+    expect(blind.suspects).toEqual([]);
+
+    // The unnamed one is a separate payment; the Rewe one is the same.
+    const result = await ws.contributor.json<ImportResult>(
+      "POST",
+      "/expenses/imports",
+      form({
+        file: statement(...rows),
+        accountId: ws.cash.id,
+        groupId: ws.g1.id,
+        keep: preview.suspects[1]!.key,
+      }),
+      201,
+    );
+    expect(result).toMatchObject({ added: 3, duplicates: 1 });
+    const entries = await ws.contributor.json<ExpenseEntry[]>(
+      "GET",
+      "/expenses/entries",
+    );
+    expect(entries.filter((e) => e.date === "2026-11-02")).toHaveLength(1);
+    expect(entries.filter((e) => e.date === "2026-11-08")).toHaveLength(2);
+  });
+
+  test("top-ups like transfers added by hand wait too", async () => {
+    const ws = await setupWorkspace(db);
+    const bank = await ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      { name: "Sparkasse", kind: "bank" },
+      201,
+    );
+    const byHand = (date: string, from: Account, to: Account, cents: number) =>
+      ws.contributor.json(
+        "POST",
+        "/expenses/transfers",
+        {
+          groupId: ws.g1.id,
+          date,
+          fromSide: from.kind,
+          fromAccountId: from.id,
+          toSide: to.kind,
+          toAccountId: to.id,
+          amountCents: cents,
+        },
+        201,
+      );
+    await byHand("2026-11-06", bank, ws.cash, 5000);
+    await byHand("2026-11-07", ws.cash, bank, 2000);
+    // The other way round is another move.
+    await byHand("2026-11-07", bank, ws.cash, 2000);
+    const rows = [
+      "Topup,Current,2026-11-06 10:00:00,2026-11-06 10:00:00,Top-up,50,0,EUR,COMPLETED,150",
+      "Topup,Current,2026-11-07 10:00:00,2026-11-07 10:00:00,Top-up reversal,-20,0,EUR,COMPLETED,130",
+    ];
+    const fields = { accountId: ws.cash.id, transferAccountId: bank.id };
+
+    const preview = await ws.contributor.json<ImportPreview>(
+      "POST",
+      "/expenses/imports/preview",
+      form({ file: statement(...rows), ...fields }),
+    );
+    const withoutOther = await ws.contributor.json<ImportPreview>(
+      "POST",
+      "/expenses/imports/preview",
+      form({ file: statement(...rows), accountId: ws.cash.id }),
+    );
+    const noTopups = await ws.contributor.json<ImportPreview>(
+      "POST",
+      "/expenses/imports/preview",
+      form({ file: statement(ROWS[0]!), ...fields }),
+    );
+
+    expect(preview.suspects.map((s) => [s.date, s.transfer])).toEqual([
+      ["2026-11-06", true],
+      ["2026-11-07", true],
+    ]);
+    expect(preview.suspects[1]!.matches).toHaveLength(1);
+    expect(withoutOther.suspects).toEqual([]);
+    expect(noTopups.suspects).toEqual([]);
+
+    const kept = await ws.contributor.json<ImportResult>(
+      "POST",
+      "/expenses/imports",
+      form({
+        file: statement(...rows),
+        ...fields,
+        groupId: ws.g1.id,
+        keep: preview.suspects.map((s) => s.key),
+      }),
+      201,
+    );
+    expect(kept).toMatchObject({ transfers: 2, duplicates: 0 });
   });
 });

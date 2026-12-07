@@ -131,6 +131,50 @@ describe("expense categories", () => {
 });
 
 describe("expense entries", () => {
+  test("adding an entry like one already there needs a confirmation", async () => {
+    const ws = await setupWorkspace(db);
+    const add = (over: object) =>
+      ws.contributor.request(
+        "POST",
+        "/expenses/entries",
+        entry(ws, ws.g1.id, { place: "Rewe", ...over }),
+      );
+    const first = await add({});
+    expect(first.status).toBe(201);
+    const { id } = (await first.json()) as ExpenseEntry;
+
+    const again = await add({ place: "rewe" });
+    expect(again.status).toBe(409);
+    expect(await codeOf(again)).toBe("errors.duplicateEntry");
+
+    // Another place, day, amount or kind is another payment.
+    for (const over of [
+      { place: "Lidl" },
+      { date: "2026-01-02" },
+      { amountCents: 1235 },
+      { categoryId: "salary" },
+    ]) {
+      expect((await add(over)).status).toBe(201);
+    }
+    // Someone who does not see the first one is not asked.
+    expect(
+      (
+        await ws.other.request(
+          "POST",
+          "/expenses/entries",
+          entry(ws, ws.g2.id, { place: "Rewe" }),
+        )
+      ).status,
+    ).toBe(201);
+    expect((await add({ allowDuplicate: true })).status).toBe(201);
+    // Editing is not asked.
+    await ws.contributor.json(
+      "PUT",
+      `/expenses/entries/${id}`,
+      entry(ws, ws.g1.id, { place: "Rewe", allowDuplicate: false }),
+    );
+  });
+
   test("users add entries in their groups and see only those", async () => {
     const ws = await setupWorkspace(db);
 

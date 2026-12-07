@@ -40,7 +40,11 @@ describe("places on entries", () => {
     const second = await ws.contributor.json<ExpenseEntry>(
       "POST",
       "/expenses/entries",
-      entry(ws, ws.g1.id, { place: "REWE", categoryId: "kids" }),
+      entry(ws, ws.g1.id, {
+        place: "REWE",
+        categoryId: "kids",
+        allowDuplicate: true,
+      }),
       201,
     );
     await ws.contributor.json(

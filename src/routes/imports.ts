@@ -5,10 +5,15 @@ import type { Db } from "@/db/client";
 import { accounts, expenseEntries, transfers } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId } from "@/lib/access";
+import { findLikeEntries, findLikeTransfers } from "@/lib/lookalikes";
 import { fillUncategorized, placeIdFor } from "@/lib/places";
 import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
-import { readStatement, type Statement } from "@/lib/statements";
+import {
+  readStatement,
+  type Statement,
+  type StatementRow,
+} from "@/lib/statements";
 import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
@@ -16,6 +21,8 @@ import type {
   CurrencyCode,
   ImportPreview,
   ImportResult,
+  ImportSuspect,
+  MoneySource,
 } from "@/types/responses";
 
 /** Statements are small; this keeps a wrong file from filling the memory. */
@@ -27,28 +34,50 @@ const file = z
     error: "errors.importFile",
   });
 
+/** The other account of transfer rows (e.g. where top-ups come from). */
+const transferAccountId = z
+  .uuid({ error: "errors.importTransferAccount" })
+  .optional();
+
 const previewSchema = z.object({
   file,
-  /** The account it would go into, to count rows imported there before. */
+  /** The account it would go into, to find rows that are there already. */
   accountId: Schemas.accountId.optional(),
+  /** With `accountId`, also finds transfers that are there already. */
+  transferAccountId,
 });
 
 const importSchema = z.object({
   file,
   accountId: Schemas.accountId,
-  /** The other account of transfer rows (e.g. where top-ups come from); needed when there are some. */
-  transferAccountId: z
-    .uuid({ error: "errors.importTransferAccount" })
-    .optional(),
+  /** Needed when there are transfer rows. */
+  transferAccountId,
   groupId: Schemas.groupId,
   userId: Schemas.recordUserId,
+  /** Keys of suspects (see `ImportPreview.suspects`) that are separate payments, to import anyway. */
+  keep: z
+    .union([z.string(), z.array(z.string())], { error: "errors.importKeep" })
+    .optional()
+    .transform((keys) => new Set(keys === undefined ? [] : [keys].flat())),
 });
+
+type ImportAccount = { id: string; kind: MoneySource; currency: CurrencyCode };
+
+/** A transfer row's two ends: money in comes from the other account; money out goes to it. */
+const endsOf = (
+  row: StatementRow,
+  account: ImportAccount,
+  other: ImportAccount,
+): [ImportAccount, ImportAccount] =>
+  row.kind === "income" ? [other, account] : [account, other];
 
 /**
  * Bank statements turned into entries. A preview reads a statement and says
  * what it holds; an import adds its rows as entries of one group, user and
  * account. Rows imported before are left out, so importing a statement twice
- * (or two that overlap) adds every row once. Each row's description becomes
+ * (or two that overlap) adds every row once. Rows that look like a record
+ * already there (one added by hand, say) are suspects: the preview lists
+ * them, and the import leaves them out unless the user keeps them. Each row's description becomes
  * its place, and the entry takes the category the place suggests for its
  * kind, or none, waiting for the admin to give the place one. Rows that move
  * money between the household's own accounts (top-ups) become transfers
@@ -84,9 +113,9 @@ export function createImportRoutes(db: Db) {
    */
   async function findTransferAccount(
     user: CurrentUser,
-    account: { id: string; currency: CurrencyCode },
+    account: ImportAccount,
     id: string | undefined,
-  ) {
+  ): Promise<ImportAccount> {
     if (id === undefined || id === account.id) {
       throw new ApiError(400, "errors.importTransferAccount");
     }
@@ -98,14 +127,14 @@ export function createImportRoutes(db: Db) {
   }
 
   /**
-   * How many of the statement's rows were imported before: entries into the
-   * account, transfers into the workspace.
+   * Keys of the statement's rows imported before: entries into the account,
+   * transfers into the workspace.
    */
   async function importedBefore(
     user: CurrentUser,
     accountId: string,
     statement: Statement,
-  ): Promise<number> {
+  ): Promise<Set<string | null>> {
     const keys = (transfer: boolean) =>
       statement.rows.filter((r) => r.transfer === transfer).map((r) => r.key);
     const [entryKeys, transferKeys] = [keys(false), keys(true)];
@@ -133,7 +162,62 @@ export function createImportRoutes(db: Db) {
               ),
             ),
     ]);
-    return entries.length + moves.length;
+    return new Set([...entries, ...moves].map((r) => r.key));
+  }
+
+  /**
+   * What importing the statement into `account` would do: the rows not
+   * imported before, how many were, and which of the new ones look like a
+   * record already there. Transfer rows are only compared with `other`.
+   */
+  async function plan(
+    user: CurrentUser,
+    statement: Statement,
+    account: ImportAccount,
+    other: ImportAccount | null,
+  ) {
+    const before = await importedBefore(user, account.id, statement);
+    const fresh = statement.rows.filter((r) => !before.has(r.key));
+    const entryRows = fresh.filter((r) => !r.transfer);
+    const transferRows = other ? fresh.filter((r) => r.transfer) : [];
+    const [entryMatches, transferMatches] = await Promise.all([
+      findLikeEntries(db, user, entryRows),
+      findLikeTransfers(
+        db,
+        user,
+        transferRows.map((r) => {
+          const [from, to] = endsOf(r, account, other!);
+          return {
+            date: r.date,
+            amountCents: r.amountCents,
+            currency: r.currency,
+            fromAccountId: from.id,
+            toAccountId: to.id,
+          };
+        }),
+      ),
+    ]);
+    const suspects: ImportSuspect[] = [
+      ...entryRows.map((r, i) => [r, entryMatches[i]!] as const),
+      ...transferRows.map((r, i) => [r, transferMatches[i]!] as const),
+    ]
+      .filter(([, matches]) => matches.length > 0)
+      .map(([r, matches]) => ({
+        key: r.key,
+        date: r.date,
+        kind: r.kind,
+        amountCents: r.amountCents,
+        currency: r.currency,
+        place: r.place,
+        transfer: r.transfer,
+        matches,
+      }))
+      .toSorted((a, b) => a.date.localeCompare(b.date));
+    return {
+      fresh,
+      duplicates: statement.rows.length - fresh.length,
+      suspects,
+    };
   }
 
   const currenciesOf = (statement: Statement): CurrencyCode[] => [
@@ -148,23 +232,27 @@ export function createImportRoutes(db: Db) {
       editor,
       validate("form", previewSchema),
       async (c) => {
-        const { file: f, accountId } = c.req.valid("form");
+        const { file: f, accountId, transferAccountId } = c.req.valid("form");
+        const user = c.var.user;
         const statement = await read(f);
         const dates = statement.rows.map((r) => r.date).toSorted();
-        const duplicates = accountId
-          ? await importedBefore(
-              c.var.user,
-              (await findAccount(c.var.user, accountId)).id,
-              statement,
-            )
-          : 0;
+        let found = { duplicates: 0, suspects: [] as ImportSuspect[] };
+        if (accountId) {
+          const account = await findAccount(user, accountId);
+          const other =
+            transferAccountId && statement.rows.some((r) => r.transfer)
+              ? await findTransferAccount(user, account, transferAccountId)
+              : null;
+          found = await plan(user, statement, account, other);
+        }
         return c.json<ImportPreview>({
           format: statement.format,
           columns: statement.columns,
           rows: statement.rows.length,
           transfers: statement.rows.filter((r) => r.transfer).length,
           skipped: statement.skipped,
-          duplicates,
+          duplicates: found.duplicates,
+          suspects: found.suspects,
           currencies: currenciesOf(statement),
           from: dates[0] ?? null,
           till: dates.at(-1) ?? null,
@@ -182,6 +270,7 @@ export function createImportRoutes(db: Db) {
           transferAccountId,
           groupId,
           userId,
+          keep,
         } = c.req.valid("form");
         const user = c.var.user;
         const statement = await read(f);
@@ -190,26 +279,30 @@ export function createImportRoutes(db: Db) {
         if (statement.rows.some((r) => r.currency !== account.currency)) {
           throw new ApiError(400, "errors.importCurrency");
         }
-        const entryRows = statement.rows.filter((r) => !r.transfer);
-        const transferRows = statement.rows.filter((r) => r.transfer);
         // Transfers need the other account: another one of the workspace, in the same currency.
-        const other =
-          transferRows.length === 0
-            ? null
-            : await findTransferAccount(user, account, transferAccountId);
+        const other = statement.rows.some((r) => r.transfer)
+          ? await findTransferAccount(user, account, transferAccountId)
+          : null;
         await assertUsableGroup(db, user, groupId);
         const owner = (await chosenUserId(db, user, userId)) ?? user.id;
 
+        // New rows, without the suspects the user did not keep.
+        const { fresh, suspects } = await plan(user, statement, account, other);
+        const dropped = new Set(
+          suspects.filter((s) => !keep.has(s.key)).map((s) => s.key),
+        );
+        const rows = fresh.filter((r) => !dropped.has(r.key));
+        const entryRows = rows.filter((r) => !r.transfer);
+        const transferRows = rows.filter((r) => r.transfer);
+
         const moved =
-          other === null
+          transferRows.length === 0
             ? []
             : await db
                 .insert(transfers)
                 .values(
                   transferRows.map((r) => {
-                    // Money in comes from the other account; money out goes to it.
-                    const [from, to] =
-                      r.kind === "income" ? [other, account] : [account, other];
+                    const [from, to] = endsOf(r, account, other!);
                     return {
                       workspaceId: user.workspaceId,
                       userId: owner,

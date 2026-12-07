@@ -283,13 +283,45 @@ export type ImportPreview = {
   transfers: number;
   /** Rows that never become entries (e.g. not completed, or zero). */
   skipped: number;
-  /** Of `rows`, those imported before, when an account was given (see `ImportResult.duplicates`). */
+  /** Of `rows`, those imported before, when an account was given; they are left out. */
   duplicates: number;
+  /**
+   * Of the other rows, those that look like records already there (added by
+   * hand, or by another statement): same day, kind, place and amount, or for
+   * transfers the same day, amount and accounts. The user says which are
+   * separate payments (`keep` of the import); the rest are left out. Only
+   * when an account was given (for transfers, also `transferAccountId`).
+   */
+  suspects: ImportSuspect[];
   /** The currencies of `rows`; an account in another one cannot take them. */
   currencies: CurrencyCode[];
   /** First and last day of `rows`, `YYYY-MM-DD`; `null` without rows. */
   from: string | null;
   till: string | null;
+};
+
+/** An existing record an imported row looks like. */
+export type ImportMatch = {
+  id: string;
+  /** Who it is of; `null` once that user is deleted. */
+  userId: string | null;
+  note: string;
+};
+
+/** A statement row that may already be there (see `ImportPreview.suspects`). */
+export type ImportSuspect = {
+  /** The row's fingerprint; send it in `keep` to import the row anyway. */
+  key: string;
+  date: string;
+  kind: CategoryKind;
+  amountCents: number;
+  currency: CurrencyCode;
+  /** "" when the row does not say. */
+  place: string;
+  /** Whether it becomes a transfer. */
+  transfer: boolean;
+  /** The records it looks like; at least one. */
+  matches: ImportMatch[];
 };
 
 /** What an import did. */
@@ -299,7 +331,11 @@ export type ImportResult = {
   added: number;
   /** New transfers. */
   transfers: number;
-  /** Rows imported before (into the account, or as transfers into the workspace). */
+  /**
+   * Rows left out as duplicates: imported before (into the account, or as
+   * transfers into the workspace), or looking like a record already there and
+   * not kept.
+   */
   duplicates: number;
   /** Rows that never become entries. */
   skipped: number;
