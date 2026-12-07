@@ -47,6 +47,7 @@ const columns = {
   userId: expenseEntries.userId,
   groupId: expenseEntries.groupId,
   date: expenseEntries.date,
+  kind: expenseEntries.kind,
   categoryId: expenseEntries.categoryId,
   amountCents: expenseEntries.amountCents,
   currency: expenseEntries.currency,
@@ -90,7 +91,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
       accountId: string;
       currency?: CurrencyCode | undefined;
     },
-    existing?: { categoryId: string },
+    existing?: { categoryId: string | null },
   ): Promise<{ currency: CurrencyCode; category: Category }> {
     const category = await assertUsableCategory(
       db,
@@ -208,6 +209,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
             .values({
               ...body,
               currency,
+              kind: category.kind,
               placeId,
               workspaceId: user.workspaceId,
               userId: owner,
@@ -238,6 +240,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
             .set({
               ...body,
               currency,
+              kind: category.kind,
               placeId,
               needsConfirmation: false,
               ...(owner && { userId: owner }),

@@ -84,6 +84,7 @@ const entryColumns = {
   userId: expenseEntries.userId,
   groupId: expenseEntries.groupId,
   date: expenseEntries.date,
+  kind: expenseEntries.kind,
   categoryId: expenseEntries.categoryId,
   amountCents: expenseEntries.amountCents,
   currency: expenseEntries.currency,

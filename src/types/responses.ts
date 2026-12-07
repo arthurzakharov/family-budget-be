@@ -264,6 +264,43 @@ export type Place = {
   incomeCategoryId: string | null;
   /** How many entries name this place (in all groups). */
   entryCount: number;
+  /** How many of them have no category yet; giving the place one fills them in. */
+  uncategorizedCount: number;
+};
+
+/** A bank statement layout the backend can read, e.g. Revolut's CSV export. */
+export type ImportFormat = "revolut";
+
+/** What a statement holds, before it is imported. */
+export type ImportPreview = {
+  /** The layout its columns match; `null` when none does (nothing can be imported). */
+  format: ImportFormat | null;
+  /** The statement's column names, as in its first line. */
+  columns: string[];
+  /** Rows that become entries. */
+  rows: number;
+  /** Rows that never become entries (e.g. not completed, or zero). */
+  skipped: number;
+  /** Of `rows`, those already imported into the account, when one was given. */
+  duplicates: number;
+  /** The currencies of `rows`; an account in another one cannot take them. */
+  currencies: CurrencyCode[];
+  /** First and last day of `rows`, `YYYY-MM-DD`; `null` without rows. */
+  from: string | null;
+  till: string | null;
+};
+
+/** What an import did. */
+export type ImportResult = {
+  format: ImportFormat;
+  /** New entries. */
+  added: number;
+  /** Rows already imported into the account before. */
+  duplicates: number;
+  /** Rows that never become entries. */
+  skipped: number;
+  /** Of `added`, those whose place suggests no category yet. */
+  uncategorized: number;
 };
 
 /** Where money came from or went to: a bank account or cash. */
@@ -303,9 +340,12 @@ export type Transfer = GroupRecord & {
   note: string;
 };
 
-/** One expense or income; the category's kind gives the direction. */
+/** One expense or income. */
 export type ExpenseEntry = GroupRecord & {
-  categoryId: string;
+  /** Whether money came in or went out. */
+  kind: CategoryKind;
+  /** A category of the entry's kind; `null` while it has none (imported at a place without one). */
+  categoryId: string | null;
   /** Positive, in cents of `currency`. */
   amountCents: number;
   /** The account's currency. */

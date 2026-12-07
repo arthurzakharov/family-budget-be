@@ -1,4 +1,4 @@
-import { and, count, eq, isNull, sql } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { expenseEntries, places } from "@/db/schema";
 import type { Category, Place } from "@/types/responses";
@@ -22,6 +22,10 @@ export async function listPlaces(
       expenseCategoryId: places.expenseCategoryId,
       incomeCategoryId: places.incomeCategoryId,
       entryCount: count(expenseEntries.id),
+      uncategorizedCount:
+        sql<number>`count(${expenseEntries.id}) filter (where ${expenseEntries.categoryId} is null)`.mapWith(
+          Number,
+        ),
     })
     .from(places)
     .leftJoin(expenseEntries, eq(expenseEntries.placeId, places.id))
@@ -59,8 +63,37 @@ export async function placeIdFor(
 }
 
 /**
+ * Gives the entries at these places that have no category yet the category
+ * their place suggests for their kind (if it suggests one).
+ */
+export async function fillUncategorized(
+  db: Db,
+  placeIds: string[],
+): Promise<void> {
+  if (placeIds.length === 0) return;
+  for (const [kind, column] of [
+    ["expense", places.expenseCategoryId],
+    ["income", places.incomeCategoryId],
+  ] as const) {
+    await db
+      .update(expenseEntries)
+      .set({
+        categoryId: sql`(select ${column} from ${places} where ${places.id} = ${expenseEntries.placeId})`,
+      })
+      .where(
+        and(
+          inArray(expenseEntries.placeId, placeIds),
+          eq(expenseEntries.kind, kind),
+          isNull(expenseEntries.categoryId),
+        ),
+      );
+  }
+}
+
+/**
  * Lets the place suggest `category` for entries of its kind, unless it
- * already suggests one: the first entry at a new place teaches it its category.
+ * already suggests one: the first entry at a new place teaches it its
+ * category, and its other entries without one take it too.
  */
 export async function rememberCategory(
   db: Db,
@@ -75,4 +108,5 @@ export async function rememberCategory(
     .update(places)
     .set({ [key]: category.id })
     .where(and(eq(places.id, placeId), isNull(column)));
+  await fillUncategorized(db, [placeId]);
 }

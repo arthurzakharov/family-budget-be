@@ -75,27 +75,28 @@ Postgres, accessed with [Drizzle ORM](https://orm.drizzle.team) through Bun's bu
 - `GET /health` — `{ status: "ok", commit: { shortHash, date } | null }`. The full hash, message and author are only written to the startup log, not exposed publicly.
 - Budget endpoints (below). Request and response types are part of the typed client; money is in euro cents (`amountCents`, and every amount of `/deposit/interest`).
 
-| Route                                                   | Who               | What                                                                                   |
-| ------------------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------- |
-| `GET /auth/status`                                      | anyone            | `AuthStatus`: `none`, `workspace` (pick a user) or `user`                              |
-| `POST /auth/signup`                                     | anyone            | New workspace and its admin, logged in                                                 |
-| `POST /auth/login`, `POST /auth/user-login`             | anyone            | Log in in two steps: unlock the workspace, then pick a user                            |
-| `POST /auth/switch-user`, `POST /auth/logout`           | anyone            | Back to picking a user / end the session                                               |
-| `POST /auth/password`                                   | user              | Change own password                                                                    |
-| `GET /auth/workspace`                                   | user              | The workspace's login email                                                            |
-| `PUT /auth/workspace/email`, `POST …/password`          | admin             | Change the workspace's login email / password (needs the current workspace password)   |
-| `GET /members`, `GET /groups`                           | user              | Names and roles of the workspace's users; its groups                                   |
-| `GET/POST /users`, `PUT/DELETE /users/:id`              | admin             | Users, their roles and groups                                                          |
-| `PUT /users/:id/password`                               | admin             | Set a user's password                                                                  |
-| `POST /groups`, `POST/DELETE /groups/:id/members[/:id]` | admin             | Groups and membership                                                                  |
-| `GET/POST /deposit/transactions`, `PUT/DELETE …/:id`    | user / non-viewer | Deposits and withdrawals of the user's groups                                          |
-| `GET/POST /deposit/rates`, `PUT /deposit/rates/:id`     | user / non-viewer | Yearly interest rate periods (never overlapping)                                       |
-| `GET /deposit/interest`                                 | user              | Balance, monthly payouts after tax, pending interest; non-admins get their groups only |
-| `GET /crypto/coins`, `PUT /crypto/coins`                | user / admin      | Coins the workspace trades                                                             |
-| `GET/POST /crypto/transactions`, `PUT/DELETE …/:id`     | user / non-viewer | Buys and sells of the user's groups                                                    |
-| `GET/POST /expenses/categories`, `PUT …/:id`            | user / admin      | Built-in and custom categories; the admin creates, hides and shows them                |
-| `GET/POST /expenses/entries`, `PUT/DELETE …/:id`        | user / non-viewer | Expenses and income of the user's groups                                               |
-| `GET/POST /expenses/places`, `PUT/DELETE …/:id`         | user / admin      | Places money is spent at or comes from, and the category each suggests per kind        |
+| Route                                                      | Who               | What                                                                                   |
+| ---------------------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------- |
+| `GET /auth/status`                                         | anyone            | `AuthStatus`: `none`, `workspace` (pick a user) or `user`                              |
+| `POST /auth/signup`                                        | anyone            | New workspace and its admin, logged in                                                 |
+| `POST /auth/login`, `POST /auth/user-login`                | anyone            | Log in in two steps: unlock the workspace, then pick a user                            |
+| `POST /auth/switch-user`, `POST /auth/logout`              | anyone            | Back to picking a user / end the session                                               |
+| `POST /auth/password`                                      | user              | Change own password                                                                    |
+| `GET /auth/workspace`                                      | user              | The workspace's login email                                                            |
+| `PUT /auth/workspace/email`, `POST …/password`             | admin             | Change the workspace's login email / password (needs the current workspace password)   |
+| `GET /members`, `GET /groups`                              | user              | Names and roles of the workspace's users; its groups                                   |
+| `GET/POST /users`, `PUT/DELETE /users/:id`                 | admin             | Users, their roles and groups                                                          |
+| `PUT /users/:id/password`                                  | admin             | Set a user's password                                                                  |
+| `POST /groups`, `POST/DELETE /groups/:id/members[/:id]`    | admin             | Groups and membership                                                                  |
+| `GET/POST /deposit/transactions`, `PUT/DELETE …/:id`       | user / non-viewer | Deposits and withdrawals of the user's groups                                          |
+| `GET/POST /deposit/rates`, `PUT /deposit/rates/:id`        | user / non-viewer | Yearly interest rate periods (never overlapping)                                       |
+| `GET /deposit/interest`                                    | user              | Balance, monthly payouts after tax, pending interest; non-admins get their groups only |
+| `GET /crypto/coins`, `PUT /crypto/coins`                   | user / admin      | Coins the workspace trades                                                             |
+| `GET/POST /crypto/transactions`, `PUT/DELETE …/:id`        | user / non-viewer | Buys and sells of the user's groups                                                    |
+| `GET/POST /expenses/categories`, `PUT …/:id`               | user / admin      | Built-in and custom categories; the admin creates, hides and shows them                |
+| `GET/POST /expenses/entries`, `PUT/DELETE …/:id`           | user / non-viewer | Expenses and income of the user's groups                                               |
+| `GET/POST /expenses/places`, `PUT/DELETE …/:id`            | user / admin      | Places money is spent at or comes from, and the category each suggests per kind        |
+| `POST /expenses/imports/preview`, `POST /expenses/imports` | non-viewer        | Bank statements (CSV; Revolut so far): what one holds, then its rows as entries        |
 
 Records of groups a user does not belong to never leave the server (the admin sees all groups). Admins never add records under their own name: on create and update they send `userId`, a non-admin user of the workspace.
 

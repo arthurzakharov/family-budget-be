@@ -388,10 +388,13 @@ export const plannedPayments = pgTable(
 );
 
 /**
- * One expense or income. `categoryId` is a built-in category id (e.g.
- * `groceries`) or a custom category's uuid, so it has no foreign key;
- * the category's kind gives the direction. `placeId` is where the money was
- * spent or came from. Entries a planned payment made
+ * One expense or income; `kind` gives the direction. `categoryId` is a
+ * built-in category id (e.g. `groceries`) or a custom category's uuid, so it
+ * has no foreign key; it is of the entry's kind, or `null` while nobody has
+ * picked one (imported entries at places without a category). `placeId` is
+ * where the money was spent or came from. Imported entries keep `importKey`,
+ * a fingerprint of their bank statement row, so importing the same statement
+ * into the same account again adds nothing. Entries a planned payment made
  * keep its id (one entry per payment and day); `needsConfirmation` marks
  * those whose estimated amount nobody has confirmed yet.
  */
@@ -399,7 +402,8 @@ export const expenseEntries = pgTable(
   "expense_entries",
   {
     ...recordColumns(),
-    categoryId: varchar({ length: 64 }).notNull(),
+    kind: categoryKind().notNull(),
+    categoryId: varchar({ length: 64 }),
     amountCents: integer().notNull(),
     /** The account's currency. */
     currency: currency(),
@@ -413,6 +417,8 @@ export const expenseEntries = pgTable(
       onDelete: "set null",
     }),
     needsConfirmation: boolean().notNull().default(false),
+    /** A fingerprint of the statement row an imported entry came from; `null` for others. */
+    importKey: varchar({ length: 64 }),
   },
   (table) => [
     check(
@@ -426,6 +432,10 @@ export const expenseEntries = pgTable(
     uniqueIndex("expense_entries_planned_payment_id_date_idx").on(
       table.plannedPaymentId,
       table.date,
+    ),
+    uniqueIndex("expense_entries_account_id_import_key_idx").on(
+      table.accountId,
+      table.importKey,
     ),
   ],
 );

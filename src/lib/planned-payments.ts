@@ -1,6 +1,7 @@
 import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { expenseEntries, plannedPayments } from "@/db/schema";
+import { workspaceCategories } from "@/lib/categories";
 import { nextDay } from "@/lib/dates";
 import { occurrencesBetween } from "@/lib/schedule";
 
@@ -41,6 +42,10 @@ export async function makeDueEntries(
       ),
     );
 
+  if (due.length === 0) return;
+  const categories = await workspaceCategories(db, workspaceId);
+  const kindOf = (categoryId: string) =>
+    categories.find((c) => c.id === categoryId)?.kind ?? "expense";
   for (const payment of due) {
     const dates = occurrencesBetween(payment, firstOpenDate(payment), today);
     if (dates.length === 0) continue;
@@ -53,6 +58,7 @@ export async function makeDueEntries(
             userId: payment.userId,
             groupId: payment.groupId,
             date,
+            kind: kindOf(payment.categoryId),
             categoryId: payment.categoryId,
             amountCents: payment.amountCents,
             currency: payment.currency,

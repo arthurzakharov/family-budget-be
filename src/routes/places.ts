@@ -6,7 +6,7 @@ import { expenseEntries, places } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { recordId } from "@/lib/access";
 import { assertUsableCategory } from "@/lib/categories";
-import { findPlaceByName, listPlaces } from "@/lib/places";
+import { fillUncategorized, findPlaceByName, listPlaces } from "@/lib/places";
 import * as Schemas from "@/lib/schemas";
 import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
@@ -34,8 +34,9 @@ const NOT_FOUND = "errors.placeNotFound";
  * form suggests them); entries make new ones by naming them. Only the admin
  * creates, renames, deletes them and sets the categories they suggest.
  * Renaming a place to another place's name merges the two: its entries move
- * to the other place. Deleting a place leaves its entries without one. Every
- * change answers with all places.
+ * to the other place. Deleting a place leaves its entries without one. Giving
+ * a place a category fills in its entries that have none. Every change
+ * answers with all places.
  */
 export function createPlaceRoutes(db: Db) {
   /**
@@ -131,8 +132,10 @@ export function createPlaceRoutes(db: Db) {
               .where(eq(places.id, other.id));
             await tx.delete(places).where(eq(places.id, found.id));
           });
+          await fillUncategorized(db, [other.id]);
         } else {
           await db.update(places).set(body).where(eq(places.id, found.id));
+          await fillUncategorized(db, [found.id]);
         }
         return c.json<Place[]>(await listPlaces(db, workspaceId));
       },

@@ -106,14 +106,19 @@ export class Browser {
     path: string,
     body?: unknown,
   ): Promise<Response> {
+    // A form (e.g. a file upload) goes as multipart, anything else as JSON.
+    const form = body instanceof FormData;
     const res = await this.app.request(path, {
       method,
       headers: {
         Origin: ORIGIN,
         ...(this.#cookie && { Cookie: this.#cookie }),
-        ...(body !== undefined && { "Content-Type": "application/json" }),
+        ...(body !== undefined &&
+          !form && { "Content-Type": "application/json" }),
       },
-      ...(body !== undefined && { body: JSON.stringify(body) }),
+      ...(body !== undefined && {
+        body: form ? body : JSON.stringify(body),
+      }),
     });
     const setCookie = res.headers.get("Set-Cookie");
     if (setCookie) {

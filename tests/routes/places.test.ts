@@ -65,6 +65,7 @@ describe("places on entries", () => {
         expenseCategoryId: "groceries",
         incomeCategoryId: "refunds",
         entryCount: 3,
+        uncategorizedCount: 0,
       },
     ]);
     expect(second.placeId).toBe(first.placeId);
@@ -141,6 +142,7 @@ describe("managing places", () => {
         expenseCategoryId: "health",
         incomeCategoryId: null,
         entryCount: 0,
+        uncategorizedCount: 0,
       },
     ]);
     expect(
@@ -209,6 +211,7 @@ describe("managing places", () => {
         expenseCategoryId: "restaurants",
         incomeCategoryId: null,
         entryCount: 1,
+        uncategorizedCount: 0,
       },
     ]);
     expect(deleted).toEqual([]);
@@ -247,6 +250,7 @@ describe("managing places", () => {
         expenseCategoryId: "groceries",
         incomeCategoryId: "refunds",
         entryCount: 2,
+        uncategorizedCount: 0,
       },
     ]);
   });

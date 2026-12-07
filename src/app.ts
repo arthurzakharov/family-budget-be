@@ -20,6 +20,7 @@ import { createAccountRoutes } from "@/routes/accounts";
 import { createBudgetRoutes } from "@/routes/budget";
 import { createCurrencyRoutes } from "@/routes/currencies";
 import { createExpenseRoutes } from "@/routes/expenses";
+import { createImportRoutes } from "@/routes/imports";
 import { createPlaceRoutes } from "@/routes/places";
 import { createPlannedPaymentRoutes } from "@/routes/planned-payments";
 import { createGroupRoutes } from "@/routes/groups";
@@ -85,6 +86,7 @@ export function createApp({
     .route("/", createCryptoRoutes({ db, prices, now }))
     .route("/", createExpenseRoutes({ db, today }))
     .route("/", createPlaceRoutes(db))
+    .route("/", createImportRoutes(db))
     .route("/", createPlannedPaymentRoutes({ db, today }))
     .route("/", createAccountRoutes(db))
     .route("/", createCurrencyRoutes({ db, prices, now }))

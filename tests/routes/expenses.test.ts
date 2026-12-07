@@ -147,6 +147,7 @@ describe("expense entries", () => {
       userId: ws.users.contributor.id,
       groupId: ws.g1.id,
       date: "2026-01-01",
+      kind: "expense",
       categoryId: "groceries",
       amountCents: 1234,
       currency: "EUR",
