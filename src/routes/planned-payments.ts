@@ -90,6 +90,7 @@ const entryColumns = {
   source: expenseEntries.source,
   accountId: expenseEntries.accountId,
   note: expenseEntries.note,
+  placeId: expenseEntries.placeId,
   plannedPaymentId: expenseEntries.plannedPaymentId,
   needsConfirmation: expenseEntries.needsConfirmation,
 };

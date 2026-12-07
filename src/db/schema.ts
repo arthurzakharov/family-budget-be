@@ -299,6 +299,35 @@ export const accounts = pgTable(
   (table) => [index("accounts_workspace_id_idx").on(table.workspaceId)],
 );
 
+/**
+ * Where money was spent or came from, e.g. "Rewe" or an employer. Entries
+ * name one by typing it; an unknown name becomes a new place. Names are
+ * unique per workspace (case-insensitive). Each place may suggest a category
+ * per kind, which the entry form picks for it (custom categories are uuids,
+ * built-in ones are ids, so there is no foreign key, as in entries).
+ */
+export const places = pgTable(
+  "places",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    workspaceId: uuid()
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    name: varchar({ length: 100 }).notNull(),
+    /** An expense category suggested for this place's expenses; `null` for none. */
+    expenseCategoryId: varchar({ length: 64 }),
+    /** An income category suggested for this place's income; `null` for none. */
+    incomeCategoryId: varchar({ length: 64 }),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    uniqueIndex("places_workspace_id_name_idx").on(
+      table.workspaceId,
+      sql`lower(${table.name})`,
+    ),
+  ],
+);
+
 /** The account of a record's bank or cash money; records keep their account from being deleted. */
 const accountId = () =>
   uuid().references(() => accounts.id, {
@@ -361,7 +390,8 @@ export const plannedPayments = pgTable(
 /**
  * One expense or income. `categoryId` is a built-in category id (e.g.
  * `groceries`) or a custom category's uuid, so it has no foreign key;
- * the category's kind gives the direction. Entries a planned payment made
+ * the category's kind gives the direction. `placeId` is where the money was
+ * spent or came from. Entries a planned payment made
  * keep its id (one entry per payment and day); `needsConfirmation` marks
  * those whose estimated amount nobody has confirmed yet.
  */
@@ -377,6 +407,8 @@ export const expenseEntries = pgTable(
     /** An account of the `source` kind. */
     accountId: accountId().notNull(),
     note: varchar({ length: 200 }).notNull().default(""),
+    /** Where the money was spent or came from; `null` when not given or once the place is deleted. */
+    placeId: uuid().references(() => places.id, { onDelete: "set null" }),
     plannedPaymentId: uuid().references(() => plannedPayments.id, {
       onDelete: "set null",
     }),

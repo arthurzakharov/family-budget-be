@@ -99,6 +99,13 @@ export const note = z
   .max(200, { error: "errors.note" })
   .default("");
 
+/** The name of an entry's place (see `places`); empty, meaning none, unless given. */
+export const placeName = z
+  .string({ error: "errors.place" })
+  .trim()
+  .max(100, { error: "errors.place" })
+  .default("");
+
 /** A month as `YYYY-MM`. */
 export const month = z
   .string({ error: "errors.month" })

@@ -250,6 +250,22 @@ export type Category = {
   hidden: boolean;
 };
 
+/**
+ * Where money was spent or came from, e.g. "Rewe" or an employer. Entries
+ * name it by typing; an unknown name becomes a new place.
+ */
+export type Place = {
+  id: string;
+  /** Unique in the workspace, case-insensitive. */
+  name: string;
+  /** The expense category the entry form picks for this place's expenses; `null` for none. */
+  expenseCategoryId: string | null;
+  /** The income category the entry form picks for this place's income; `null` for none. */
+  incomeCategoryId: string | null;
+  /** How many entries name this place (in all groups). */
+  entryCount: number;
+};
+
 /** Where money came from or went to: a bank account or cash. */
 export type MoneySource = "bank" | "cash";
 
@@ -299,6 +315,8 @@ export type ExpenseEntry = GroupRecord & {
   accountId: string;
   /** Free text, e.g. "Dentist"; empty when not given. */
   note: string;
+  /** Where the money was spent or came from (see `Place`); `null` when not given. */
+  placeId: string | null;
   /** The planned payment that made this entry; `null` for entries added by hand. */
   plannedPaymentId: string | null;
   /** Made from a planned payment without a fixed amount, and nobody has confirmed the amount yet. */

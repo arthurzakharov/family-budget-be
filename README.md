@@ -63,7 +63,7 @@ All configuration comes from env vars. Server settings are validated on startup 
 
 Postgres, accessed with [Drizzle ORM](https://orm.drizzle.team) through Bun's built-in Postgres client.
 
-- **Tables** are defined in `src/db/schema.ts`. Every record belongs to a `workspaces` row (one household, logged into by email): `users` (role `admin`/`contributor`/`viewer`), `groups` and `user_groups` (who money belongs to), `sessions`, `deposit_transactions`, `deposit_rates`, `crypto_transactions`, `expense_categories` (custom ones; the built-in ones live in `src/lib/categories.ts`) and `expense_entries`. Money amounts are positive integers in euro cents (12.34 € = `1234`), never floats; crypto amounts and coin prices are `numeric`, since they need fractions of a coin and of a cent.
+- **Tables** are defined in `src/db/schema.ts`. Every record belongs to a `workspaces` row (one household, logged into by email): `users` (role `admin`/`contributor`/`viewer`), `groups` and `user_groups` (who money belongs to), `sessions`, `deposit_transactions`, `deposit_rates`, `crypto_transactions`, `expense_categories` (custom ones; the built-in ones live in `src/lib/categories.ts`), `places` (where money is spent or comes from; an entry's `place` name makes a new one) and `expense_entries`. Money amounts are positive integers in euro cents (12.34 € = `1234`), never floats; crypto amounts and coin prices are `numeric`, since they need fractions of a coin and of a cent.
 - **Migrations** are plain SQL files in `drizzle/`, generated from the schema and committed. To change the database: edit `src/db/schema.ts`, run `bun run db:generate`, review the new `.sql` file, commit both.
 - **Starting over:** the app is still in a test phase and every database (local and deployed) can be thrown away. Instead of piling up migrations, you may delete `drizzle/`, run `bun run db:generate` to get one fresh `0000` migration, and recreate the databases: `bun run db:reset` locally, a new Render Postgres when deployed. A database that ran the old migrations fails to start with the new ones, so it must be recreated.
 - **Applying migrations:** the server runs pending migrations on startup, before it accepts requests (`src/db/client.ts`). Applied ones are recorded in the `drizzle.__drizzle_migrations` table, so each runs once.
@@ -95,6 +95,7 @@ Postgres, accessed with [Drizzle ORM](https://orm.drizzle.team) through Bun's bu
 | `GET/POST /crypto/transactions`, `PUT/DELETE …/:id`     | user / non-viewer | Buys and sells of the user's groups                                                    |
 | `GET/POST /expenses/categories`, `PUT …/:id`            | user / admin      | Built-in and custom categories; the admin creates, hides and shows them                |
 | `GET/POST /expenses/entries`, `PUT/DELETE …/:id`        | user / non-viewer | Expenses and income of the user's groups                                               |
+| `GET/POST /expenses/places`, `PUT/DELETE …/:id`         | user / admin      | Places money is spent at or comes from, and the category each suggests per kind        |
 
 Records of groups a user does not belong to never leave the server (the admin sees all groups). Admins never add records under their own name: on create and update they send `userId`, a non-admin user of the workspace.
 

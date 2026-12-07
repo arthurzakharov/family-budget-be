@@ -74,19 +74,25 @@ export async function workspaceCategories(
 }
 
 /**
- * Throws 400 `errors.category` unless the category exists and is not hidden.
- * When editing, the record's own category stays allowed even if the admin has
- * hidden it since.
+ * Throws 400 `errors.category` unless the category exists, is not hidden and,
+ * when `kind` is given, is of that kind. When editing, the record's own
+ * category stays allowed even if the admin has hidden it since. Answers with
+ * the category.
  */
 export async function assertUsableCategory(
   db: Db,
   workspaceId: string,
   categoryId: string,
-  existingCategoryId?: string,
-): Promise<void> {
+  existingCategoryId?: string | null,
+  kind?: CategoryKind,
+): Promise<Category> {
   const categories = await workspaceCategories(db, workspaceId);
-  const allowed = categories.some(
-    (c) => c.id === categoryId && (!c.hidden || c.id === existingCategoryId),
+  const found = categories.find(
+    (c) =>
+      c.id === categoryId &&
+      (!c.hidden || c.id === existingCategoryId) &&
+      (kind === undefined || c.kind === kind),
   );
-  if (!allowed) throw new ApiError(400, "errors.category");
+  if (!found) throw new ApiError(400, "errors.category");
+  return found;
 }

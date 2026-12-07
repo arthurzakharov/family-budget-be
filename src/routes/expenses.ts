@@ -7,6 +7,7 @@ import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
 import { recordCurrency } from "@/lib/currencies";
 import { assertUsableCategory, workspaceCategories } from "@/lib/categories";
+import { placeIdFor, rememberCategory } from "@/lib/places";
 import { makeDueEntries } from "@/lib/planned-payments";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import * as Schemas from "@/lib/schemas";
@@ -34,6 +35,8 @@ const entrySchema = z.object({
   accountId: Schemas.accountId,
   currency: Schemas.currency,
   note: Schemas.note,
+  /** The place's name; a new name makes a new place. */
+  place: Schemas.placeName,
   userId: Schemas.recordUserId,
 });
 
@@ -50,6 +53,7 @@ const columns = {
   source: expenseEntries.source,
   accountId: expenseEntries.accountId,
   note: expenseEntries.note,
+  placeId: expenseEntries.placeId,
   plannedPaymentId: expenseEntries.plannedPaymentId,
   needsConfirmation: expenseEntries.needsConfirmation,
 };
@@ -74,7 +78,8 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
 
   /**
    * Throws unless the category is visible and the group usable. When editing,
-   * the entry's own category stays allowed even if the admin has hidden it since.
+   * the entry's own category stays allowed even if the admin has hidden it
+   * since. Answers with the entry's currency and category.
    */
   async function assertValid(
     user: CurrentUser,
@@ -86,19 +91,34 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
       currency?: CurrencyCode | undefined;
     },
     existing?: { categoryId: string },
-  ): Promise<CurrencyCode> {
-    await assertUsableCategory(
+  ): Promise<{ currency: CurrencyCode; category: Category }> {
+    const category = await assertUsableCategory(
       db,
       user.workspaceId,
       body.categoryId,
       existing?.categoryId,
     );
     await assertUsableGroup(db, user, body.groupId);
-    return recordCurrency(db, {
+    const currency = await recordCurrency(db, {
       workspaceId: user.workspaceId,
       sides: [{ source: body.source, accountId: body.accountId }],
       requested: body.currency,
     });
+    return { currency, category };
+  }
+
+  /**
+   * The id of the place named `name`, made when new; `null` for none. A place
+   * without a category of the entry's kind takes the entry's.
+   */
+  async function resolvePlace(
+    user: CurrentUser,
+    name: string,
+    category: Category,
+  ): Promise<string | null> {
+    const placeId = await placeIdFor(db, user.workspaceId, name);
+    if (placeId) await rememberCategory(db, placeId, category);
+    return placeId;
   }
 
   async function findEntry(user: CurrentUser, id: string) {
@@ -178,15 +198,17 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
         editor,
         validate("json", entrySchema),
         async (c) => {
-          const { userId, ...body } = c.req.valid("json");
+          const { userId, place, ...body } = c.req.valid("json");
           const user = c.var.user;
-          const currency = await assertValid(user, body);
+          const { currency, category } = await assertValid(user, body);
           const owner = (await chosenUserId(db, user, userId)) ?? user.id;
+          const placeId = await resolvePlace(user, place, category);
           const [created] = await db
             .insert(expenseEntries)
             .values({
               ...body,
               currency,
+              placeId,
               workspaceId: user.workspaceId,
               userId: owner,
             })
@@ -199,18 +221,24 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
         editor,
         validate("json", entrySchema),
         async (c) => {
-          const { userId, ...body } = c.req.valid("json");
+          const { userId, place, ...body } = c.req.valid("json");
           const user = c.var.user;
           const existing = await findEntry(user, c.req.param("id"));
-          const currency = await assertValid(user, body, existing);
+          const { currency, category } = await assertValid(
+            user,
+            body,
+            existing,
+          );
           // Keeps the user unless the admin picked another one.
           const owner = await chosenUserId(db, user, userId);
+          const placeId = await resolvePlace(user, place, category);
           // Saving an entry confirms its amount.
           const [updated] = await db
             .update(expenseEntries)
             .set({
               ...body,
               currency,
+              placeId,
               needsConfirmation: false,
               ...(owner && { userId: owner }),
             })

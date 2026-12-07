@@ -153,6 +153,7 @@ describe("expense entries", () => {
       source: "cash",
       accountId: ws.cash.id,
       note: "Dentist",
+      placeId: null,
       plannedPaymentId: null,
       needsConfirmation: false,
     });

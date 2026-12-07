@@ -85,6 +85,13 @@
       "when": 1796626751495,
       "tag": "0011_money_flow",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796654312803,
+      "tag": "0012_places",
+      "breakpoints": true
     }
   ]
 }
