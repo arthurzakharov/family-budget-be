@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
 import type {
   Account,
-  BankTransfer,
+  Transfer,
   ErrorResponse,
   ExpenseEntry,
   PlannedPayment,
@@ -299,7 +299,7 @@ describe("transfers", () => {
   test("users move money between accounts in their groups", async () => {
     const ws = await withBanks();
 
-    const created = await ws.contributor.json<BankTransfer>(
+    const created = await ws.contributor.json<Transfer>(
       "POST",
       "/expenses/transfers",
       transfer(ws.g1.id, ws.sparkasse, ws.revolut, {
@@ -384,26 +384,26 @@ describe("transfers", () => {
   test("money moves between banks, cash, crypto and the deposit in any direction", async () => {
     const ws = await withBanks();
 
-    const withdrawal = await ws.contributor.json<BankTransfer>(
+    const withdrawal = await ws.contributor.json<Transfer>(
       "POST",
       "/expenses/transfers",
       transfer(ws.g1.id, ws.sparkasse, ws.cash, { amountCents: 20000 }),
       201,
     );
-    const toCrypto = await ws.contributor.json<BankTransfer>(
+    const toCrypto = await ws.contributor.json<Transfer>(
       "PUT",
       `/expenses/transfers/${withdrawal.id}`,
       transfer(ws.g1.id, ws.sparkasse, "crypto"),
     );
     // Only a bank or cash side keeps its account, whatever the body says.
-    const payout = await ws.contributor.json<BankTransfer>(
+    const payout = await ws.contributor.json<Transfer>(
       "PUT",
       `/expenses/transfers/${withdrawal.id}`,
       transfer(ws.g1.id, "crypto", ws.cash, {
         fromAccountId: ws.sparkasse.id,
       }),
     );
-    const intoDeposit = await ws.contributor.json<BankTransfer>(
+    const intoDeposit = await ws.contributor.json<Transfer>(
       "POST",
       "/expenses/transfers",
       transfer(ws.g1.id, ws.revolut, "deposit"),
@@ -445,14 +445,14 @@ describe("transfers", () => {
 
   test("edits and deletes visible transfers; others are not found", async () => {
     const ws = await withBanks();
-    const created = await ws.contributor.json<BankTransfer>(
+    const created = await ws.contributor.json<Transfer>(
       "POST",
       "/expenses/transfers",
       transfer(ws.g1.id, ws.sparkasse, ws.revolut),
       201,
     );
 
-    const edited = await ws.contributor.json<BankTransfer>(
+    const edited = await ws.contributor.json<Transfer>(
       "PUT",
       `/expenses/transfers/${created.id}`,
       transfer(ws.g1.id, ws.revolut, ws.sparkasse, { amountCents: 1 }),
@@ -463,7 +463,7 @@ describe("transfers", () => {
       amountCents: 1,
       userId: ws.users.contributor.id,
     });
-    const moved = await ws.admin.json<BankTransfer>(
+    const moved = await ws.admin.json<Transfer>(
       "PUT",
       `/expenses/transfers/${created.id}`,
       transfer(ws.g1.id, ws.revolut, ws.sparkasse, {

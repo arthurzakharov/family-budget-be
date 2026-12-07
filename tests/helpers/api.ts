@@ -1,4 +1,4 @@
-import type { CoinPriceMap, PriceSource } from "@/api/coingecko";
+import type { CoinPriceMap, PriceSource, RateMap } from "@/api/coingecko";
 import { createApp } from "@/app";
 import type { Db } from "@/db/client";
 import type { Account, AuthStatus, Group, PublicUser } from "@/types/responses";
@@ -10,22 +10,44 @@ export const TODAY = "2026-03-15";
 export const ORIGIN = "http://localhost:5173";
 
 /**
- * A price source answering with `prices` (for the asked coins only) and
- * recording each call's coins, instead of calling CoinGecko.
+ * A price source instead of CoinGecko. Coin prices are given in euros
+ * (`prices`, for the asked coins only) and turned into other currencies at
+ * `rates` (units per bitcoin, as the API gives them). Records each price
+ * call's coins in `calls` and currency in `currencies`, and counts rate calls.
  */
-export function fakePrices(prices: CoinPriceMap = {}) {
+export function fakePrices(prices: CoinPriceMap = {}, rates: RateMap = {}) {
   const calls: string[][] = [];
+  const currencies: string[] = [];
+  const counts = { rateCalls: 0 };
   const source: PriceSource = {
-    async eurPrices(coins) {
+    async prices(coins, currency) {
       calls.push([...coins]);
+      currencies.push(currency);
+      const factor =
+        currency === "EUR" ? 1 : (rates[currency] ?? NaN) / (rates.EUR ?? NaN);
       return Object.fromEntries(
         coins.flatMap((coin) =>
-          prices[coin] === undefined ? [] : [[coin, prices[coin]]],
+          prices[coin] === undefined ? [] : [[coin, prices[coin] * factor]],
+        ),
+      );
+    },
+    async exchangeRates(codes) {
+      counts.rateCalls += 1;
+      return Object.fromEntries(
+        codes.flatMap((code) =>
+          rates[code] === undefined ? [] : [[code, rates[code]]],
         ),
       );
     },
   };
-  return { source, calls };
+  return {
+    source,
+    calls,
+    currencies,
+    get rateCalls() {
+      return counts.rateCalls;
+    },
+  };
 }
 
 /** A clock the test moves forward by hand. */
@@ -132,7 +154,8 @@ export const PASSWORD = "secret1";
 /**
  * A workspace with two groups and four users, each logged in in their own browser:
  * admin; contributor in g1; viewer in g1; other (contributor) in g2. It has
- * one account, `cash`: cash in euros.
+ * the euro turned on, as its default currency, and one account, `cash`:
+ * cash in euros.
  */
 export async function setupWorkspace(
   db: Db,
@@ -158,6 +181,7 @@ export async function setupWorkspace(
     { name: "Father" },
     201,
   );
+  await admin.json("PUT", "/currencies", { enabled: ["EUR"] });
   const cash = await admin.json<Account>(
     "POST",
     "/expenses/accounts",

@@ -135,7 +135,7 @@ export function createPlannedPaymentRoutes({
       accountId: string;
       currency?: CurrencyCode | undefined;
     },
-    existing?: { categoryId: string; currency: string },
+    existing?: { categoryId: string },
   ): Promise<CurrencyCode> {
     await assertUsableCategory(
       db,
@@ -148,7 +148,6 @@ export function createPlannedPaymentRoutes({
       workspaceId: user.workspaceId,
       sides: [{ source: body.source, accountId: body.accountId }],
       requested: body.currency,
-      existing: existing?.currency,
     });
   }
 

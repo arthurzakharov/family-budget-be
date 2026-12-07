@@ -1,13 +1,13 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { bankTransfers, expenseEntries, plannedPayments } from "@/db/schema";
+import { transfers, expenseEntries, plannedPayments } from "@/db/schema";
 
 /** Ids of the workspace's accounts that some record uses. */
 export async function usedAccounts(
   db: Db,
   workspaceId: string,
 ): Promise<Set<string>> {
-  const [entries, payments, transfers] = await Promise.all([
+  const [entries, payments, moves] = await Promise.all([
     db
       .selectDistinct({ id: expenseEntries.accountId })
       .from(expenseEntries)
@@ -18,16 +18,14 @@ export async function usedAccounts(
       .where(eq(plannedPayments.workspaceId, workspaceId)),
     db
       .selectDistinct({
-        from: bankTransfers.fromAccountId,
-        to: bankTransfers.toAccountId,
+        from: transfers.fromAccountId,
+        to: transfers.toAccountId,
       })
-      .from(bankTransfers)
-      .where(eq(bankTransfers.workspaceId, workspaceId)),
+      .from(transfers)
+      .where(eq(transfers.workspaceId, workspaceId)),
   ]);
   return new Set([
     ...[...entries, ...payments].map(({ id }) => id),
-    ...transfers.flatMap(({ from, to }) =>
-      [from, to].filter((id) => id !== null),
-    ),
+    ...moves.flatMap(({ from, to }) => [from, to].filter((id) => id !== null)),
   ]);
 }

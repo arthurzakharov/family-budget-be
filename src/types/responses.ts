@@ -64,7 +64,7 @@ export type Group = {
   name: string;
 };
 
-/** A currency the admin can turn on, by ISO 4217 code; EUR is the default. */
+/** A currency the admin can turn on, by ISO 4217 code. */
 export type CurrencyCode =
   | "EUR"
   | "USD"
@@ -85,6 +85,26 @@ export type CurrencyCode =
   | "AUD"
   | "JPY"
   | "CNY";
+
+/** The currencies the workspace has, and which one is its default. */
+export type CurrencySettings = {
+  /** The currencies turned on, in list order; none at first. */
+  enabled: CurrencyCode[];
+  /** The currency totals and crypto prices are in; `null` exactly while none is turned on. */
+  default: CurrencyCode | null;
+  /** Currencies some account or record is in; they cannot be turned off. */
+  inUse: CurrencyCode[];
+};
+
+/**
+ * Exchange rates: units of each currency one bitcoin is worth, so one unit of
+ * `a` is `rates[b] / rates[a]` units of `b`.
+ */
+export type ExchangeRates = {
+  rates: Partial<Record<CurrencyCode, number>>;
+  /** When they were fetched (ISO 8601); `null` if never. */
+  fetchedAt: string | null;
+};
 
 /** Fields every group record has. */
 type GroupRecord = {
@@ -189,8 +209,10 @@ export type CoinSymbol =
 
 /** The workspace's last fetched coin prices. */
 export type CoinPrices = {
-  /** Price of one coin in euros, for the coins that have one. */
+  /** Price of one coin in `currency`, for the coins that have one. */
   prices: Partial<Record<CoinSymbol, number>>;
+  /** The default currency when they were fetched; `null` if never fetched. */
+  currency: CurrencyCode | null;
   /** When they were fetched (ISO 8601); `null` if never. */
   fetchedAt: string | null;
 };
@@ -251,7 +273,7 @@ export type TransferSide = "bank" | "cash" | "crypto" | "deposit";
  * withdrawal, money sent to crypto, put into the deposit...); neither income
  * nor expense.
  */
-export type BankTransfer = GroupRecord & {
+export type Transfer = GroupRecord & {
   fromSide: TransferSide;
   /** The account it left when `fromSide` is the bank or cash, otherwise `null`. */
   fromAccountId: string | null;

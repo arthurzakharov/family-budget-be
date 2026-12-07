@@ -38,7 +38,7 @@ type CreateAppParams = {
   cookie: CookieOptions;
   /** Today as `YYYY-MM-DD`; defaults to the server's local date. */
   today?: (() => string) | undefined;
-  /** Current coin prices; defaults to CoinGecko's public API without a key. */
+  /** Current coin prices and exchange rates; defaults to CoinGecko's public API without a key. */
   prices?: PriceSource | undefined;
   /** The current time; defaults to the clock. */
   now?: (() => Date) | undefined;
@@ -85,7 +85,7 @@ export function createApp({
     .route("/", createExpenseRoutes({ db, today }))
     .route("/", createPlannedPaymentRoutes({ db, today }))
     .route("/", createAccountRoutes(db))
-    .route("/", createCurrencyRoutes(db))
+    .route("/", createCurrencyRoutes({ db, prices, now }))
     .route("/", createBudgetRoutes(db));
 }
 

@@ -2,12 +2,7 @@ import { Hono } from "hono";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import {
-  accounts,
-  bankTransfers,
-  moneySource,
-  transferSide,
-} from "@/db/schema";
+import { accounts, transfers, moneySource, transferSide } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
 import { usedAccounts } from "@/lib/accounts";
@@ -18,7 +13,7 @@ import type { CurrentUser } from "@/lib/sessions";
 import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
-import type { Account, BankTransfer, CurrencyCode } from "@/types/responses";
+import type { Account, Transfer, CurrencyCode } from "@/types/responses";
 
 /** Renaming keeps the kind and currency: they never change. */
 const accountSchema = z.object({ name: Schemas.name });
@@ -79,17 +74,17 @@ const accountColumns = {
 };
 
 const transferColumns = {
-  id: bankTransfers.id,
-  userId: bankTransfers.userId,
-  groupId: bankTransfers.groupId,
-  date: bankTransfers.date,
-  fromSide: bankTransfers.fromSide,
-  fromAccountId: bankTransfers.fromAccountId,
-  toSide: bankTransfers.toSide,
-  toAccountId: bankTransfers.toAccountId,
-  amountCents: bankTransfers.amountCents,
-  currency: bankTransfers.currency,
-  note: bankTransfers.note,
+  id: transfers.id,
+  userId: transfers.userId,
+  groupId: transfers.groupId,
+  date: transfers.date,
+  fromSide: transfers.fromSide,
+  fromAccountId: transfers.fromAccountId,
+  toSide: transfers.toSide,
+  toAccountId: transfers.toAccountId,
+  amountCents: transfers.amountCents,
+  currency: transfers.currency,
+  note: transfers.note,
 };
 
 const ACCOUNT_NOT_FOUND = "errors.accountNotFound";
@@ -132,10 +127,8 @@ export function createAccountRoutes(db: Db) {
   async function findTransfer(user: CurrentUser, id: string) {
     const [found] = await db
       .select(transferColumns)
-      .from(bankTransfers)
-      .where(
-        visibleRecord(bankTransfers, user, recordId(id, TRANSFER_NOT_FOUND)),
-      );
+      .from(transfers)
+      .where(visibleRecord(transfers, user, recordId(id, TRANSFER_NOT_FOUND)));
     if (!found) throw new ApiError(404, TRANSFER_NOT_FOUND);
     return found;
   }
@@ -151,7 +144,6 @@ export function createAccountRoutes(db: Db) {
       toAccountId: string | null;
       currency?: CurrencyCode | undefined;
     },
-    existingCurrency?: string,
   ): Promise<CurrencyCode> {
     await assertUsableGroup(db, user, body.groupId);
     // Without rates yet, money cannot change currency on the way.
@@ -162,7 +154,6 @@ export function createAccountRoutes(db: Db) {
         { source: body.toSide, accountId: body.toAccountId },
       ],
       requested: body.currency,
-      existing: existingCurrency,
     });
   }
 
@@ -222,12 +213,12 @@ export function createAccountRoutes(db: Db) {
       return c.body(null, 204);
     })
     .get("/expenses/transfers", reader, async (c) =>
-      c.json<BankTransfer[]>(
+      c.json<Transfer[]>(
         await db
           .select(transferColumns)
-          .from(bankTransfers)
-          .where(visibleTo(bankTransfers, c.var.user))
-          .orderBy(bankTransfers.date, bankTransfers.createdAt),
+          .from(transfers)
+          .where(visibleTo(transfers, c.var.user))
+          .orderBy(transfers.date, transfers.createdAt),
       ),
     )
     .post(
@@ -240,7 +231,7 @@ export function createAccountRoutes(db: Db) {
         const currency = await assertValidTransfer(user, body);
         const owner = (await chosenUserId(db, user, userId)) ?? user.id;
         const [created] = await db
-          .insert(bankTransfers)
+          .insert(transfers)
           .values({
             ...body,
             currency,
@@ -248,7 +239,7 @@ export function createAccountRoutes(db: Db) {
             userId: owner,
           })
           .returning(transferColumns);
-        return c.json<BankTransfer>(created!, 201);
+        return c.json<Transfer>(created!, 201);
       },
     )
     .put(
@@ -259,24 +250,20 @@ export function createAccountRoutes(db: Db) {
         const { userId, ...body } = c.req.valid("json");
         const user = c.var.user;
         const existing = await findTransfer(user, c.req.param("id"));
-        const currency = await assertValidTransfer(
-          user,
-          body,
-          existing.currency,
-        );
+        const currency = await assertValidTransfer(user, body);
         // Keeps the user unless the admin picked another one.
         const owner = await chosenUserId(db, user, userId);
         const [updated] = await db
-          .update(bankTransfers)
+          .update(transfers)
           .set({ ...body, currency, ...(owner && { userId: owner }) })
-          .where(eq(bankTransfers.id, existing.id))
+          .where(eq(transfers.id, existing.id))
           .returning(transferColumns);
-        return c.json<BankTransfer>(updated!);
+        return c.json<Transfer>(updated!);
       },
     )
     .delete("/expenses/transfers/:id", editor, async (c) => {
       const existing = await findTransfer(c.var.user, c.req.param("id"));
-      await db.delete(bankTransfers).where(eq(bankTransfers.id, existing.id));
+      await db.delete(transfers).where(eq(transfers.id, existing.id));
       return c.body(null, 204);
     });
 }

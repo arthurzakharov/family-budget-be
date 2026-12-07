@@ -31,14 +31,14 @@ function setup(body: unknown, apiKey?: string) {
   return { source, calls };
 }
 
-test("asks for all coins in one request and returns euro prices by symbol", async () => {
+test("asks for all coins in one request and returns prices by symbol", async () => {
   const { source, calls } = setup({
     bitcoin: { eur: 91000.5 },
     "avalanche-2": { eur: 20.1 },
   });
 
   const prices = await inRequest(() =>
-    source.eurPrices(["BTC", "AVAX", "DOT"]),
+    source.prices(["BTC", "AVAX", "DOT"], "EUR"),
   );
 
   // A coin the API has no price for is left out.
@@ -55,20 +55,47 @@ test("asks for all coins in one request and returns euro prices by symbol", asyn
 
 test("sends the Demo API key when given", async () => {
   const { source, calls } = setup({ bitcoin: { eur: 1 } }, "demo-key");
-  await inRequest(() => source.eurPrices(["BTC"]));
+  await inRequest(() => source.prices(["BTC"], "EUR"));
   expect(calls[0]!.headers.get("x-cg-demo-api-key")).toBe("demo-key");
 });
 
 test("no coins, no request", async () => {
   const { source, calls } = setup({});
-  expect(await inRequest(() => source.eurPrices([]))).toEqual({});
+  expect(await inRequest(() => source.prices([], "EUR"))).toEqual({});
   expect(calls).toHaveLength(0);
 });
 
 test("an answer of an unexpected shape is an error", async () => {
   const { source } = setup({ bitcoin: { eur: "a lot" } });
-  const error: unknown = await inRequest(() => source.eurPrices(["BTC"])).catch(
-    (e: unknown) => e,
-  );
+  const error: unknown = await inRequest(() =>
+    source.prices(["BTC"], "EUR"),
+  ).catch((e: unknown) => e);
   expect(error).toBeInstanceOf(UnexpectedResponseError);
+});
+
+test("asks in the currency given", async () => {
+  const { source, calls } = setup({ bitcoin: { uah: 4_400_000 } });
+  expect(await inRequest(() => source.prices(["BTC"], "UAH"))).toEqual({
+    BTC: 4_400_000,
+  });
+  expect(new URL(calls[0]!.url).searchParams.get("vs_currencies")).toBe("uah");
+});
+
+test("exchange rates per bitcoin, for the currencies asked for", async () => {
+  const { source, calls } = setup({
+    rates: {
+      btc: { name: "Bitcoin", unit: "BTC", value: 1, type: "crypto" },
+      eur: { name: "Euro", unit: "€", value: 91000, type: "fiat" },
+      uah: { name: "Hryvnia", unit: "₴", value: 4_400_000, type: "fiat" },
+    },
+  });
+
+  const rates = await inRequest(() =>
+    source.exchangeRates(["EUR", "UAH", "RON"]),
+  );
+
+  // A currency the API does not know is left out.
+  expect(rates).toEqual({ EUR: 91000, UAH: 4_400_000 });
+  const url = new URL(calls[0]!.url);
+  expect(url.pathname).toBe("/api/v3/exchange_rates");
 });

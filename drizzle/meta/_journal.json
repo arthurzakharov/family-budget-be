@@ -78,6 +78,13 @@
       "when": 1796591978706,
       "tag": "0010_cash_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796626751495,
+      "tag": "0011_money_flow",
+      "breakpoints": true
     }
   ]
 }

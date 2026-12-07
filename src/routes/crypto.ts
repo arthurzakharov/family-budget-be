@@ -11,6 +11,8 @@ import {
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
 import { COINS, enabledCoins } from "@/lib/coins";
+import { defaultCurrency, PRICE_CURRENCIES } from "@/lib/currencies";
+import { freshRates } from "@/lib/rates";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
@@ -21,6 +23,7 @@ import type {
   CoinPrices,
   CoinSymbol,
   CryptoTransaction,
+  CurrencyCode,
 } from "@/types/responses";
 
 const coin = z.enum(COINS, { error: "errors.coin" });
@@ -91,6 +94,7 @@ export function createCryptoRoutes({ db, prices, now }: CryptoRoutesParams) {
       .select({
         enabledCoins: workspaces.enabledCoins,
         coinPrices: workspaces.coinPrices,
+        coinPricesCurrency: workspaces.coinPricesCurrency,
         coinPricesFetchedAt: workspaces.coinPricesFetchedAt,
       })
       .from(workspaces)
@@ -100,11 +104,41 @@ export function createCryptoRoutes({ db, prices, now }: CryptoRoutesParams) {
 
   const toCoinPrices = (
     coinPrices: Record<string, number> | null,
+    currency: CurrencyCode | null,
     fetchedAt: Date | null,
   ): CoinPrices => ({
     prices: coinPrices ?? {},
+    currency,
     fetchedAt: fetchedAt?.toISOString() ?? null,
   });
+
+  /**
+   * Current prices in `currency`. The price API quotes coins in most
+   * currencies; in the others, prices in euros are turned into it at the
+   * current exchange rate (coins without one are left out).
+   */
+  async function fetchPrices(
+    workspaceId: string,
+    coins: CoinSymbol[],
+    currency: CurrencyCode,
+  ) {
+    if (PRICE_CURRENCIES.includes(currency)) {
+      return prices.prices(coins, currency);
+    }
+    const [inEuros, { rates }] = await Promise.all([
+      prices.prices(coins, "EUR"),
+      freshRates(db, prices, workspaceId, now()),
+    ]);
+    const to = rates[currency];
+    const from = rates.EUR;
+    if (to === undefined || from === undefined) return {};
+    return Object.fromEntries(
+      Object.entries(inEuros).map(([coin, price]) => [
+        coin,
+        (price * to) / from,
+      ]),
+    );
+  }
 
   async function coinsOf(workspaceId: string): Promise<CoinSymbol[]> {
     const [workspace] = await db
@@ -162,33 +196,50 @@ export function createCryptoRoutes({ db, prices, now }: CryptoRoutesParams) {
     .get("/crypto/prices", reader, async (c) => {
       const stored = await storedPrices(c.var.user.workspaceId);
       return c.json<CoinPrices>(
-        toCoinPrices(stored.coinPrices, stored.coinPricesFetchedAt),
+        toCoinPrices(
+          stored.coinPrices,
+          stored.coinPricesCurrency,
+          stored.coinPricesFetchedAt,
+        ),
       );
     })
     .post("/crypto/prices", reader, async (c) => {
       const workspaceId = c.var.user.workspaceId;
-      const stored = await storedPrices(workspaceId);
+      const [stored, currency] = await Promise.all([
+        storedPrices(workspaceId),
+        defaultCurrency(db, workspaceId),
+      ]);
       const coins = enabledCoins(stored.enabledCoins);
       const fetchedAt = stored.coinPricesFetchedAt;
-      // Recently fetched and covering every traded coin: nothing to ask for.
+      // Prices in another currency (the default has changed since) are of no use.
+      const kept =
+        stored.coinPricesCurrency === currency ? stored.coinPrices : {};
+      // Recently fetched in this currency and covering every traded coin: nothing to ask for.
       const fresh =
+        stored.coinPricesCurrency === currency &&
         fetchedAt !== null &&
         now().getTime() - fetchedAt.getTime() < PRICES_FRESH_MS &&
         coins.every((coin) => stored.coinPrices?.[coin] !== undefined);
       if (fresh) {
-        return c.json<CoinPrices>(toCoinPrices(stored.coinPrices, fetchedAt));
+        return c.json<CoinPrices>(
+          toCoinPrices(stored.coinPrices, currency, fetchedAt),
+        );
       }
       // Coins turned off keep their last price, so old holdings still have one.
       const merged = {
-        ...stored.coinPrices,
-        ...(await prices.eurPrices(coins)),
+        ...kept,
+        ...(await fetchPrices(workspaceId, coins, currency)),
       };
       const at = now();
       await db
         .update(workspaces)
-        .set({ coinPrices: merged, coinPricesFetchedAt: at })
+        .set({
+          coinPrices: merged,
+          coinPricesCurrency: currency,
+          coinPricesFetchedAt: at,
+        })
         .where(eq(workspaces.id, workspaceId));
-      return c.json<CoinPrices>(toCoinPrices(merged, at));
+      return c.json<CoinPrices>(toCoinPrices(merged, currency, at));
     })
     .get("/crypto/transactions", reader, async (c) =>
       c.json<CryptoTransaction[]>(
@@ -209,10 +260,17 @@ export function createCryptoRoutes({ db, prices, now }: CryptoRoutesParams) {
         const { userId, ...body } = c.req.valid("json");
         const user = c.var.user;
         await assertValid(user, body);
+        // Prices and fees are in the default currency; edits keep the transaction's.
+        const currency = await defaultCurrency(db, user.workspaceId);
         const owner = (await chosenUserId(db, user, userId)) ?? user.id;
         const [created] = await db
           .insert(cryptoTransactions)
-          .values({ ...body, workspaceId: user.workspaceId, userId: owner })
+          .values({
+            ...body,
+            currency,
+            workspaceId: user.workspaceId,
+            userId: owner,
+          })
           .returning(columns);
         return c.json<CryptoTransaction>(toTransaction(created!), 201);
       },

@@ -31,9 +31,8 @@ import type { CurrencyCode } from "@/types/responses";
 
 const createdAt = () =>
   timestamp({ withTimezone: true }).notNull().defaultNow();
-/** An ISO 4217 code; records without one are in euros. */
-const currency = () =>
-  varchar({ length: 3 }).$type<CurrencyCode>().notNull().default("EUR");
+/** An ISO 4217 code, one of the currencies the admin can turn on. */
+const currency = () => varchar({ length: 3 }).$type<CurrencyCode>().notNull();
 
 const updatedAt = () =>
   timestamp({ withTimezone: true })
@@ -82,12 +81,27 @@ export const workspaces = pgTable("workspaces", {
   passwordHash: text().notNull(),
   /** Coins the workspace trades; `null` until the admin picks, meaning the defaults. */
   enabledCoins: text().array(),
-  /** Last fetched price of each coin in euros, keyed by symbol; `null` until first fetched. */
+  /** Last fetched price of each coin in `coinPricesCurrency`, keyed by symbol; `null` until first fetched. */
   coinPrices: jsonb().$type<Record<string, number>>(),
+  /** The currency of `coinPrices`: the default currency when they were fetched. */
+  coinPricesCurrency: varchar({ length: 3 }).$type<CurrencyCode>(),
   /** When `coinPrices` were fetched. */
   coinPricesFetchedAt: timestamp({ withTimezone: true }),
-  /** Currencies the admin turned on besides the euro; `null` until the admin picks. */
-  enabledCurrencies: text().array(),
+  /** Currencies the admin turned on; none at first. */
+  enabledCurrencies: text()
+    .array()
+    .$type<CurrencyCode[]>()
+    .notNull()
+    .default(sql`'{}'::text[]`),
+  /**
+   * The currency totals and crypto prices are in: one of `enabledCurrencies`,
+   * `null` exactly while none is turned on.
+   */
+  defaultCurrency: varchar({ length: 3 }).$type<CurrencyCode>(),
+  /** Last fetched exchange rates: units of each currency one bitcoin is worth, keyed by code. */
+  exchangeRates: jsonb().$type<Record<string, number>>(),
+  /** When `exchangeRates` were fetched. */
+  exchangeRatesFetchedAt: timestamp({ withTimezone: true }),
   /** Category ids (built-in or custom) that cannot be picked for new entries. */
   hiddenCategories: text()
     .array()
@@ -180,7 +194,7 @@ export const depositTransactions = pgTable(
     ...recordColumns(),
     type: depositTransactionType().notNull(),
     amountCents: integer().notNull(),
-    /** For now every deposit is in euros. */
+    /** The deposit's currency: all of its transactions share one. */
     currency: currency(),
   },
   (table) => [
@@ -234,7 +248,7 @@ export const cryptoTransactions = pgTable(
     fee: numeric({ precision: 38, scale: 18, mode: "number" })
       .notNull()
       .default(0),
-    /** The currency of `price` and `fee`; for now always euros. */
+    /** The currency of `price` and `fee`: the default currency when the transaction was added. */
     currency: currency(),
   },
   (table) => [
@@ -268,11 +282,10 @@ export const expenseCategories = pgTable(
 /**
  * An account money moves through: a bank account, e.g. "Sparkasse", or cash,
  * e.g. "Cash EUR". Names are unique per workspace. Its kind and currency are
- * set when it is made and never change. (The table keeps its first name from
- * when only banks had accounts.)
+ * set when it is made and never change.
  */
 export const accounts = pgTable(
-  "bank_accounts",
+  "accounts",
   {
     id: uuid().primaryKey().defaultRandom(),
     workspaceId: uuid()
@@ -283,15 +296,12 @@ export const accounts = pgTable(
     currency: currency(),
     createdAt: createdAt(),
   },
-  (table) => [index("bank_accounts_workspace_id_idx").on(table.workspaceId)],
+  (table) => [index("accounts_workspace_id_idx").on(table.workspaceId)],
 );
 
-/**
- * The account of a record's bank or cash money; records keep their account
- * from being deleted. (The column keeps its first name, too.)
- */
-const accountId = (name?: string) =>
-  (name ? uuid(name) : uuid()).references(() => accounts.id, {
+/** The account of a record's bank or cash money; records keep their account from being deleted. */
+const accountId = () =>
+  uuid().references(() => accounts.id, {
     onDelete: "restrict",
   });
 
@@ -320,7 +330,7 @@ export const plannedPayments = pgTable(
     fixedAmount: boolean().notNull(),
     source: moneySource().notNull(),
     /** An account of the `source` kind. */
-    accountId: accountId("bank_account_id").notNull(),
+    accountId: accountId().notNull(),
     note: varchar({ length: 200 }).notNull().default(""),
     startDate: date({ mode: "string" }).notNull(),
     intervalMonths: integer().notNull(),
@@ -365,7 +375,7 @@ export const expenseEntries = pgTable(
     currency: currency(),
     source: moneySource().notNull().default("bank"),
     /** An account of the `source` kind. */
-    accountId: accountId("bank_account_id").notNull(),
+    accountId: accountId().notNull(),
     note: varchar({ length: 200 }).notNull().default(""),
     plannedPaymentId: uuid().references(() => plannedPayments.id, {
       onDelete: "set null",
@@ -394,8 +404,8 @@ export const expenseEntries = pgTable(
  * crypto or put into the deposit... A bank or cash side names its account. It
  * is neither income nor expense, so the cash flow totals leave it out.
  */
-export const bankTransfers = pgTable(
-  "bank_transfers",
+export const transfers = pgTable(
+  "transfers",
   {
     ...recordColumns(),
     fromSide: transferSide().notNull(),
@@ -410,26 +420,20 @@ export const bankTransfers = pgTable(
     note: varchar({ length: 200 }).notNull().default(""),
   },
   (table) => [
+    check("transfers_amount_cents_positive", sql`${table.amountCents} > 0`),
     check(
-      "bank_transfers_amount_cents_positive",
-      sql`${table.amountCents} > 0`,
-    ),
-    check(
-      "bank_transfers_from_account",
+      "transfers_from_account",
       sql`(${table.fromSide} in ('bank', 'cash')) = (${table.fromAccountId} is not null)`,
     ),
     check(
-      "bank_transfers_to_account",
+      "transfers_to_account",
       sql`(${table.toSide} in ('bank', 'cash')) = (${table.toAccountId} is not null)`,
     ),
     check(
-      "bank_transfers_different_sides",
+      "transfers_different_sides",
       sql`not (${table.fromSide} = ${table.toSide} and ${table.fromAccountId} is not distinct from ${table.toAccountId})`,
     ),
-    index("bank_transfers_workspace_id_date_idx").on(
-      table.workspaceId,
-      table.date,
-    ),
+    index("transfers_workspace_id_date_idx").on(table.workspaceId, table.date),
   ],
 );
 

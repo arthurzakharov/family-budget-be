@@ -250,6 +250,7 @@ describe("crypto prices", () => {
 
     expect(await ws.viewer.json<CoinPrices>("GET", "/crypto/prices")).toEqual({
       prices: {},
+      currency: null,
       fetchedAt: null,
     });
     expect(source.calls).toEqual([]);
@@ -259,6 +260,7 @@ describe("crypto prices", () => {
     const fetched = await ws.viewer.json<CoinPrices>("POST", "/crypto/prices");
     expect(fetched).toEqual({
       prices: { BTC: 91000.5, ETH: 3100 },
+      currency: "EUR",
       fetchedAt: "2026-03-15T12:00:00.000Z",
     });
     expect(source.calls).toEqual([["BTC", "ETH"]]);
@@ -307,6 +309,80 @@ describe("crypto prices", () => {
     const prices = await ws.admin.json<CoinPrices>("POST", "/crypto/prices");
     expect(source.calls).toEqual([["BTC"], ["ETH"]]);
     expect(prices.prices).toEqual({ BTC: 1, ETH: 2 });
+  });
+
+  test("prices are in the default currency; a new default fetches them afresh", async () => {
+    // One bitcoin is 100 000 € or 4 400 000 ₴, so a euro is 44 ₴.
+    const source = fakePrices(
+      { BTC: 100_000, ETH: 2_000 },
+      { EUR: 100_000, UAH: 4_400_000, RON: 500_000 },
+    );
+    const ws = await setupWorkspace(db, { prices: source.source });
+    await ws.admin.json("PUT", "/crypto/coins", { enabled: ["BTC"] });
+    await ws.admin.json("POST", "/crypto/prices");
+
+    await ws.admin.json("PUT", "/currencies", {
+      enabled: ["EUR", "UAH", "RON"],
+      default: "UAH",
+    });
+    // Prices in euros are of no use now, even fresh ones.
+    const inHryvnias = await ws.admin.json<CoinPrices>(
+      "POST",
+      "/crypto/prices",
+    );
+    expect(inHryvnias).toMatchObject({
+      prices: { BTC: 4_400_000 },
+      currency: "UAH",
+    });
+    expect(source.currencies).toEqual(["EUR", "UAH"]);
+
+    // The price API does not quote coins in lei: euro prices at the exchange rate.
+    await ws.admin.json("PUT", "/currencies", {
+      enabled: ["EUR", "UAH", "RON"],
+      default: "RON",
+    });
+    const inLei = await ws.admin.json<CoinPrices>("POST", "/crypto/prices");
+    expect(inLei).toMatchObject({ prices: { BTC: 500_000 }, currency: "RON" });
+    expect(source.currencies).toEqual(["EUR", "UAH", "EUR"]);
+    expect(source.rateCalls).toBe(1);
+  });
+
+  test("without exchange rates, coins in a currency the API does not quote have no price", async () => {
+    const source = fakePrices({ BTC: 100_000 });
+    const ws = await setupWorkspace(db, { prices: source.source });
+    await ws.admin.json("PUT", "/currencies", {
+      enabled: ["EUR", "BGN"],
+      default: "BGN",
+    });
+    await ws.admin.json("PUT", "/crypto/coins", { enabled: ["BTC"] });
+    expect(
+      (await ws.admin.json<CoinPrices>("POST", "/crypto/prices")).prices,
+    ).toEqual({});
+  });
+
+  test("without a currency there are no prices and no transactions", async () => {
+    const source = fakePrices({ BTC: 1 });
+    const ws = await setupWorkspace(db, { prices: source.source });
+    await ws.admin.request("DELETE", `/expenses/accounts/${ws.cash.id}`);
+    await ws.admin.json("PUT", "/currencies", { enabled: [] });
+
+    const prices = await ws.admin.request("POST", "/crypto/prices");
+    expect(prices.status).toBe(400);
+    expect(await codeOf(prices)).toBe("errors.noCurrency");
+    const bought = await ws.contributor.request(
+      "POST",
+      "/crypto/transactions",
+      {
+        groupId: ws.g1.id,
+        coin: "BTC",
+        type: "buy",
+        date: "2026-01-01",
+        amount: 1,
+        price: 1,
+      },
+    );
+    expect(await codeOf(bought)).toBe("errors.noCurrency");
+    expect(source.calls).toEqual([]);
   });
 
   test("logged-out visitors get nothing", async () => {

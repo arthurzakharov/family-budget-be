@@ -1,6 +1,6 @@
 /**
  * Deposit interest, worked out to the cent the way Trade Republic pays it.
- * All amounts are euro cents.
+ * All amounts are cents of the deposit's currency.
  */
 import { nextDay } from "@/lib/dates";
 import type {

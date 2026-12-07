@@ -85,7 +85,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
       accountId: string;
       currency?: CurrencyCode | undefined;
     },
-    existing?: { categoryId: string; currency: string },
+    existing?: { categoryId: string },
   ): Promise<CurrencyCode> {
     await assertUsableCategory(
       db,
@@ -98,7 +98,6 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
       workspaceId: user.workspaceId,
       sides: [{ source: body.source, accountId: body.accountId }],
       requested: body.currency,
-      existing: existing?.currency,
     });
   }
 

@@ -5,6 +5,7 @@ import type { Db } from "@/db/client";
 import { depositRates, depositTransactions, groups } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
+import { defaultCurrency } from "@/lib/currencies";
 import { calculateInterest, forGroups } from "@/lib/interest";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import * as Schemas from "@/lib/schemas";
@@ -13,6 +14,7 @@ import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
 import type {
+  CurrencyCode,
   DepositRate,
   DepositTransaction,
   InterestSummary,
@@ -116,6 +118,16 @@ export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
     }
   }
 
+  /** The deposit's currency: its first transaction's, or the default one for the first. */
+  async function depositCurrency(workspaceId: string): Promise<CurrencyCode> {
+    const [first] = await db
+      .select({ currency: depositTransactions.currency })
+      .from(depositTransactions)
+      .where(eq(depositTransactions.workspaceId, workspaceId))
+      .limit(1);
+    return first?.currency ?? defaultCurrency(db, workspaceId);
+  }
+
   const reader = requireUser(db);
   const editor = requireUser(db, { edit: true });
 
@@ -138,10 +150,16 @@ export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
           const { userId, ...body } = c.req.valid("json");
           const user = c.var.user;
           await assertUsableGroup(db, user, body.groupId);
+          const currency = await depositCurrency(user.workspaceId);
           const owner = (await chosenUserId(db, user, userId)) ?? user.id;
           const [created] = await db
             .insert(depositTransactions)
-            .values({ ...body, workspaceId: user.workspaceId, userId: owner })
+            .values({
+              ...body,
+              currency,
+              workspaceId: user.workspaceId,
+              userId: owner,
+            })
             .returning(transactionColumns);
           return c.json<DepositTransaction>(created!, 201);
         },
