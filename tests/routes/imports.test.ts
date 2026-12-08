@@ -63,6 +63,7 @@ describe("statement imports", () => {
       rows: 3,
       transfers: 0,
       topUps: false,
+      choices: [],
       skipped: 1,
       duplicates: 0,
       suspects: [],
@@ -388,10 +389,10 @@ describe("statement imports", () => {
         userId: ws.users.contributor.id,
         groupId: ws.g1.id,
         date: "2026-11-06",
-        fromSide: "bank",
         fromAccountId: bank.id,
-        toSide: "cash",
+        fromPurpose: "current",
         toAccountId: ws.cash.id,
+        toPurpose: "current",
         amountCents: 5000,
         currency: "EUR",
         note: "",
@@ -419,6 +420,12 @@ describe("statement imports", () => {
       { name: "Dollars", kind: "bank", currency: "USD" },
       201,
     );
+    const savings = await ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      { name: "Savings", kind: "bank", purposes: ["etf"] },
+      201,
+    );
     const ok = {
       file: statement(
         "Topup,Current,2026-11-06 10:00:00,2026-11-06 10:00:00,Top-up,50,0,EUR,COMPLETED,150",
@@ -435,6 +442,8 @@ describe("statement imports", () => {
       ],
       [{ ...ok, transferAccountId: "nope" }, "errors.importTransferAccount"],
       [{ ...ok, transferAccountId: usd.id }, "errors.importCurrency"],
+      // Top-ups come from everyday money.
+      [{ ...ok, transferAccountId: savings.id }, "errors.accountPurpose"],
       [{ ...ok, transferAccountId: crypto.randomUUID() }, "errors.account"],
     ];
     for (const [fields, code] of cases) {
@@ -589,10 +598,10 @@ describe("duplicates", () => {
         {
           groupId: ws.g1.id,
           date,
-          fromSide: from.kind,
           fromAccountId: from.id,
-          toSide: to.kind,
+          fromPurpose: "current",
           toAccountId: to.id,
+          toPurpose: "current",
           amountCents: cents,
         },
         201,
@@ -821,6 +830,145 @@ describe("duplicates", () => {
       ).toEqual([
         ["2026-11-26", "income", 465488, "Employer GmbH"],
         ["2026-12-01", "expense", 10500, "Florian und Sabrina Semler"],
+      ]);
+    });
+
+    test("a transfer to an account with several purposes is of the one picked", async () => {
+      const ws = await setupWorkspace(db);
+      const add = (body: object) =>
+        ws.admin.json<Account>("POST", "/expenses/accounts", body, 201);
+      const bank = await add({ name: "Sparkasse", kind: "bank", iban: OWN });
+      await add({ name: "Revolut", kind: "bank", iban: REVOLUT });
+      const tr = await add({
+        name: "Trade Republic",
+        kind: "bank",
+        iban: TRADE_REPUBLIC,
+        purposes: ["deposit", "etf"],
+      });
+      const fields = { accountId: bank.id, groupId: ws.g1.id };
+      const [, toTr] = ROWS;
+
+      // Oldest first.
+      const earlier = toTr!.with(4, "DATUM 01.11.2026, 10.00 UHR");
+      const both = await ws.contributor.json<ImportPreview>(
+        "POST",
+        "/expenses/imports/preview",
+        form({ file: sparkasse(toTr!, earlier), accountId: bank.id }),
+      );
+      expect(both.choices.map((c) => c.date)).toEqual([
+        "2026-11-01",
+        "2026-12-01",
+      ]);
+      const preview = await ws.contributor.json<ImportPreview>(
+        "POST",
+        "/expenses/imports/preview",
+        form({ file: sparkasse(...ROWS), accountId: bank.id }),
+      );
+      expect(preview.choices).toEqual([
+        {
+          key: expect.any(String),
+          date: "2026-12-01",
+          kind: "expense",
+          amountCents: 20000,
+          currency: "EUR",
+          place: "Artur Zakharov",
+          details: "top-up 1108 DATUM 01.12.2026, 14.14 UHR",
+          accountId: tr.id,
+          purposes: ["deposit", "etf"],
+        },
+      ]);
+      const key = preview.choices[0]!.key;
+      for (const [purposes, code] of [
+        [undefined, "errors.importPurpose"],
+        ["not json", "errors.importPurpose"],
+        [JSON.stringify({ [key]: "current" }), "errors.accountPurpose"],
+      ] as const) {
+        const res = await ws.contributor.request(
+          "POST",
+          "/expenses/imports",
+          form({ file: sparkasse(toTr!), ...fields, purposes }),
+        );
+        expect(await codeOf(res)).toBe(code);
+      }
+      // Statements are of everyday money.
+      const intoSavings = await ws.contributor.request(
+        "POST",
+        "/expenses/imports",
+        form({ file: sparkasse(toTr!), accountId: tr.id, groupId: ws.g1.id }),
+      );
+      expect(await codeOf(intoSavings)).toBe("errors.accountPurpose");
+
+      const result = await ws.contributor.json<ImportResult>(
+        "POST",
+        "/expenses/imports",
+        form({
+          file: sparkasse(...ROWS),
+          ...fields,
+          purposes: JSON.stringify({ [key]: "etf" }),
+        }),
+        201,
+      );
+      expect(result).toMatchObject({ added: 2, transfers: 2 });
+      const moves = await ws.contributor.json<Transfer[]>(
+        "GET",
+        "/expenses/transfers",
+      );
+      expect(
+        moves
+          .toSorted((a, b) => a.date.localeCompare(b.date))
+          .map((t) => [t.fromPurpose, t.toAccountId, t.toPurpose]),
+      ).toEqual([
+        ["current", tr.id, "etf"],
+        ["current", expect.any(String), "current"],
+      ]);
+      expect(
+        await ws.contributor.json<unknown[]>("GET", "/etf/transactions"),
+      ).toHaveLength(1);
+      // Imported once, it needs no choice again.
+      const later = await ws.contributor.json<ImportPreview>(
+        "POST",
+        "/expenses/imports/preview",
+        form({ file: sparkasse(...ROWS), accountId: bank.id }),
+      );
+      expect(later.choices).toEqual([]);
+    });
+
+    test("a transfer looks like one added by hand from outside the books", async () => {
+      const ws = await setupWorkspace(db);
+      const add = (body: object) =>
+        ws.admin.json<Account>("POST", "/expenses/accounts", body, 201);
+      const bank = await add({ name: "Sparkasse", kind: "bank", iban: OWN });
+      const tr = await add({
+        name: "Trade Republic",
+        kind: "bank",
+        iban: TRADE_REPUBLIC,
+        purposes: ["deposit", "etf"],
+      });
+      await ws.contributor.json(
+        "POST",
+        "/expenses/transfers",
+        {
+          groupId: ws.g1.id,
+          date: "2026-12-01",
+          fromAccountId: null,
+          toAccountId: tr.id,
+          toPurpose: "deposit",
+          amountCents: 20000,
+          note: "By hand",
+        },
+        201,
+      );
+      const preview = await ws.contributor.json<ImportPreview>(
+        "POST",
+        "/expenses/imports/preview",
+        form({ file: sparkasse(ROWS[1]!), accountId: bank.id }),
+      );
+      expect(preview.suspects).toEqual([
+        expect.objectContaining({
+          date: "2026-12-01",
+          transfer: true,
+          matches: [expect.objectContaining({ note: "By hand" })],
+        }),
       ]);
     });
 

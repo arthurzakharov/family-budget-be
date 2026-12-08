@@ -4,7 +4,6 @@ import type {
   Account,
   CryptoTransaction,
   CurrencySettings,
-  DepositTransaction,
   ErrorResponse,
   ExchangeRates,
   ExpenseEntry,
@@ -259,15 +258,13 @@ describe("currencies", () => {
     const transfer = (over: object) => ({
       groupId: ws.g1.id,
       date: "2026-02-01",
-      fromSide: "bank",
       fromAccountId: ws.uah.id,
-      toSide: "cash",
+      fromPurpose: "current",
       toAccountId: ws.cashUah.id,
+      toPurpose: "current",
       amountCents: 100_000,
       ...over,
     });
-    const noAccounts = { fromSide: "crypto", toSide: "deposit" };
-
     const withdrawal = await ws.contributor.json<Transfer>(
       "POST",
       "/expenses/transfers",
@@ -275,39 +272,28 @@ describe("currencies", () => {
       201,
     );
     expect(withdrawal.currency).toBe("UAH");
-    // Without an account, the body picks one of the currencies that are on, or gets the default.
-    const picked = await ws.contributor.json<Transfer>(
+    // From outside the books, the account still fixes it.
+    const before = await ws.contributor.json<Transfer>(
       "PUT",
       `/expenses/transfers/${withdrawal.id}`,
-      transfer({ ...noAccounts, currency: "UAH" }),
+      transfer({ fromAccountId: null, fromPurpose: null }),
     );
-    expect(picked).toMatchObject({
-      fromAccountId: null,
-      toAccountId: null,
-      currency: "UAH",
-    });
-    const byDefault = await ws.contributor.json<Transfer>(
-      "POST",
-      "/expenses/transfers",
-      transfer(noAccounts),
-      201,
-    );
-    expect(byDefault.currency).toBe("EUR");
+    expect(before).toMatchObject({ fromAccountId: null, currency: "UAH" });
     expect(
       await codeOf(
         await ws.contributor.request(
           "POST",
           "/expenses/transfers",
-          transfer({ ...noAccounts, currency: "USD" }),
+          transfer({ fromAccountId: null, currency: "EUR" }),
         ),
       ),
-    ).toBe("errors.currency");
+    ).toBe("errors.currencyMismatch");
 
     // Exchanging currencies is not a transfer.
     const exchange = await ws.contributor.request(
       "POST",
       "/expenses/transfers",
-      transfer({ toSide: "bank", toAccountId: ws.eur.id }),
+      transfer({ toAccountId: ws.eur.id }),
     );
     expect(exchange.status).toBe(400);
     expect(await codeOf(exchange)).toBe("errors.currencyMismatch");
@@ -322,7 +308,7 @@ describe("currencies", () => {
     ).toBe("errors.currencyMismatch");
   });
 
-  test("crypto is in the default currency of the day; the deposit keeps its first one", async () => {
+  test("crypto is in the default currency of the day", async () => {
     const ws = await withCurrencies();
     const crypto = {
       groupId: ws.g1.id,
@@ -332,12 +318,6 @@ describe("currencies", () => {
       amount: 1,
       price: 100,
     };
-    const deposit = {
-      groupId: ws.g1.id,
-      type: "deposit",
-      date: "2026-01-01",
-      amountCents: 1000,
-    };
 
     const bought = await ws.contributor.json<CryptoTransaction>(
       "POST",
@@ -345,14 +325,7 @@ describe("currencies", () => {
       crypto,
       201,
     );
-    const putIn = await ws.contributor.json<DepositTransaction>(
-      "POST",
-      "/deposit/transactions",
-      deposit,
-      201,
-    );
     expect(bought.currency).toBe("EUR");
-    expect(putIn.currency).toBe("EUR");
 
     await ws.admin.json("PUT", "/currencies", {
       enabled: ["EUR", "UAH"],
@@ -369,15 +342,8 @@ describe("currencies", () => {
       `/crypto/transactions/${bought.id}`,
       { ...crypto, price: 200 },
     );
-    const more = await ws.contributor.json<DepositTransaction>(
-      "POST",
-      "/deposit/transactions",
-      deposit,
-      201,
-    );
     expect(later.currency).toBe("UAH");
     expect(edited).toMatchObject({ price: 200, currency: "EUR" });
-    expect(more.currency).toBe("EUR");
   });
 });
 

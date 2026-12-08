@@ -43,11 +43,6 @@ const updatedAt = () =>
 /** admin: the workspace's creator and only admin; contributor: adds and changes records; viewer: only looks. */
 export const role = pgEnum("role", ["admin", "contributor", "viewer"]);
 
-export const depositTransactionType = pgEnum("deposit_transaction_type", [
-  "deposit",
-  "withdrawal",
-]);
-
 /**
  * buy / sell: coins traded for euros. receive / send: coins moved in from or
  * out to another wallet. reward: coins earned for free (learn & earn, staking).
@@ -67,11 +62,15 @@ export const categoryKind = pgEnum("category_kind", ["expense", "income"]);
 export const moneySource = pgEnum("money_source", ["bank", "cash"]);
 
 /** Where a transfer's money left from or arrived: a bank account, cash, crypto or the deposit. */
-export const transferSide = pgEnum("transfer_side", [
-  "bank",
-  "cash",
-  "crypto",
+/**
+ * What an account's money is for: everyday money (its balance), the
+ * interest-bearing deposit or ETF savings. Each transfer side is an account
+ * and one of its purposes.
+ */
+export const accountPurpose = pgEnum("account_purpose", [
+  "current",
   "deposit",
+  "etf",
 ]);
 
 /** One household. Logging in finds the workspace by its (unique) email. */
@@ -187,28 +186,6 @@ const recordColumns = () => ({
   updatedAt: updatedAt(),
 });
 
-/** Money put into or taken out of the interest-bearing deposit. */
-export const depositTransactions = pgTable(
-  "deposit_transactions",
-  {
-    ...recordColumns(),
-    type: depositTransactionType().notNull(),
-    amountCents: integer().notNull(),
-    /** The deposit's currency: all of its transactions share one. */
-    currency: currency(),
-  },
-  (table) => [
-    check(
-      "deposit_transactions_amount_cents_positive",
-      sql`${table.amountCents} > 0`,
-    ),
-    index("deposit_transactions_workspace_id_date_idx").on(
-      table.workspaceId,
-      table.date,
-    ),
-  ],
-);
-
 /** The deposit's yearly interest rate (percent) over a period; periods never overlap. */
 export const depositRates = pgTable(
   "deposit_rates",
@@ -306,9 +283,21 @@ export const accounts = pgTable(
     openingBalanceCents: integer().notNull().default(0),
     /** The day `openingBalanceCents` is of; `null`: before every record. */
     openingDate: date({ mode: "string" }),
+    /**
+     * What the account is used for, at least one; cash is only ever
+     * `current`. Entries and the balance are of `current` money only.
+     */
+    purposes: accountPurpose()
+      .array()
+      .notNull()
+      .default(sql`'{current}'::account_purpose[]`),
     createdAt: createdAt(),
   },
   (table) => [
+    check(
+      "accounts_purposes_not_empty",
+      sql`cardinality(${table.purposes}) > 0`,
+    ),
     index("accounts_workspace_id_idx").on(table.workspaceId),
     uniqueIndex("accounts_workspace_id_iban_idx").on(
       table.workspaceId,
@@ -494,12 +483,14 @@ export const transfers = pgTable(
   "transfers",
   {
     ...recordColumns(),
-    fromSide: transferSide().notNull(),
-    /** Set exactly when `fromSide` is the bank or cash: an account of that kind. */
+    /** Where the money left; `null` (with `fromPurpose`): from outside the books. */
     fromAccountId: accountId(),
-    toSide: transferSide().notNull(),
-    /** Set exactly when `toSide` is the bank or cash: an account of that kind. */
+    /** One of the `fromAccountId` account's purposes. */
+    fromPurpose: accountPurpose(),
+    /** Where the money arrived; `null` (with `toPurpose`): out of the books. */
     toAccountId: accountId(),
+    /** One of the `toAccountId` account's purposes. */
+    toPurpose: accountPurpose(),
     amountCents: integer().notNull(),
     /** Both sides' currency; accounts must be in it. */
     currency: currency(),
@@ -514,16 +505,20 @@ export const transfers = pgTable(
       table.importKey,
     ),
     check(
-      "transfers_from_account",
-      sql`(${table.fromSide} in ('bank', 'cash')) = (${table.fromAccountId} is not null)`,
+      "transfers_from_purpose",
+      sql`(${table.fromAccountId} is null) = (${table.fromPurpose} is null)`,
     ),
     check(
-      "transfers_to_account",
-      sql`(${table.toSide} in ('bank', 'cash')) = (${table.toAccountId} is not null)`,
+      "transfers_to_purpose",
+      sql`(${table.toAccountId} is null) = (${table.toPurpose} is null)`,
+    ),
+    check(
+      "transfers_some_account",
+      sql`${table.fromAccountId} is not null or ${table.toAccountId} is not null`,
     ),
     check(
       "transfers_different_sides",
-      sql`not (${table.fromSide} = ${table.toSide} and ${table.fromAccountId} is not distinct from ${table.toAccountId})`,
+      sql`not (${table.fromAccountId} is not distinct from ${table.toAccountId} and ${table.fromPurpose} is not distinct from ${table.toPurpose})`,
     ),
     index("transfers_workspace_id_date_idx").on(table.workspaceId, table.date),
   ],

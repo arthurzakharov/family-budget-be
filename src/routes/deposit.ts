@@ -2,31 +2,21 @@ import { Hono } from "hono";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import { depositRates, depositTransactions, groups } from "@/db/schema";
+import { depositRates, groups, transfers } from "@/db/schema";
 import { ApiError } from "@/errors";
-import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
-import { defaultCurrency } from "@/lib/currencies";
+import { chosenUserId, recordId } from "@/lib/access";
 import { calculateInterest, forGroups } from "@/lib/interest";
-import { visibleRecord, visibleTo } from "@/lib/records";
+import { visibleTo } from "@/lib/records";
+import { savingsTransactions } from "@/lib/savings";
 import * as Schemas from "@/lib/schemas";
-import type { CurrentUser } from "@/lib/sessions";
 import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
 import type {
-  CurrencyCode,
   DepositRate,
   DepositTransaction,
   InterestSummary,
 } from "@/types/responses";
-
-const transactionSchema = z.object({
-  groupId: Schemas.groupId,
-  type: z.enum(["deposit", "withdrawal"], { error: "errors.type" }),
-  date: Schemas.date(),
-  amountCents: Schemas.amountCents,
-  userId: Schemas.recordUserId,
-});
 
 const rateSchema = z
   .object({
@@ -49,16 +39,6 @@ const overlaps = (a: Period, b: Period): boolean =>
   (a.from === null || b.till === null || a.from <= b.till) &&
   (b.from === null || a.till === null || b.from <= a.till);
 
-const transactionColumns = {
-  id: depositTransactions.id,
-  userId: depositTransactions.userId,
-  groupId: depositTransactions.groupId,
-  date: depositTransactions.date,
-  type: depositTransactions.type,
-  amountCents: depositTransactions.amountCents,
-  currency: depositTransactions.currency,
-};
-
 const rateColumns = {
   id: depositRates.id,
   userId: depositRates.userId,
@@ -67,7 +47,6 @@ const rateColumns = {
   till: depositRates.till,
 };
 
-const TRANSACTION_NOT_FOUND = "errors.transactionNotFound";
 const RATE_NOT_FOUND = "errors.rateNotFound";
 
 type CreateDepositRoutesParams = {
@@ -77,27 +56,12 @@ type CreateDepositRoutesParams = {
 };
 
 /**
- * The interest-bearing deposit: money put in and taken out, the interest rate
- * over time and the interest it earned. Reading is for everyone, changes need
- * a non-viewer; transactions only within the user's groups.
+ * The interest-bearing deposit: money put in and taken out (transfers to and
+ * from accounts' `deposit` purpose, changed as transfers), the interest rate
+ * over time and the interest it earned. Reading is for everyone, changing
+ * rates needs a non-viewer.
  */
 export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
-  /** Throws unless the transaction is in the workspace and its group usable. */
-  async function findTransaction(user: CurrentUser, id: string) {
-    const [found] = await db
-      .select({ id: depositTransactions.id })
-      .from(depositTransactions)
-      .where(
-        visibleRecord(
-          depositTransactions,
-          user,
-          recordId(id, TRANSACTION_NOT_FOUND),
-        ),
-      );
-    if (!found) throw new ApiError(404, TRANSACTION_NOT_FOUND);
-    return found.id;
-  }
-
   /** Throws `errors.overlap` if `period` overlaps another period of the workspace. */
   async function assertNoOverlap(
     workspaceId: string,
@@ -118,16 +82,6 @@ export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
     }
   }
 
-  /** The deposit's currency: its first transaction's, or the default one for the first. */
-  async function depositCurrency(workspaceId: string): Promise<CurrencyCode> {
-    const [first] = await db
-      .select({ currency: depositTransactions.currency })
-      .from(depositTransactions)
-      .where(eq(depositTransactions.workspaceId, workspaceId))
-      .limit(1);
-    return first?.currency ?? defaultCurrency(db, workspaceId);
-  }
-
   const reader = requireUser(db);
   const editor = requireUser(db, { edit: true });
 
@@ -135,62 +89,13 @@ export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
     new Hono<AppEnv>()
       .get("/deposit/transactions", reader, async (c) =>
         c.json<DepositTransaction[]>(
-          await db
-            .select(transactionColumns)
-            .from(depositTransactions)
-            .where(visibleTo(depositTransactions, c.var.user))
-            .orderBy(depositTransactions.date, depositTransactions.createdAt),
+          await savingsTransactions(
+            db,
+            "deposit",
+            visibleTo(transfers, c.var.user),
+          ),
         ),
       )
-      .post(
-        "/deposit/transactions",
-        editor,
-        validate("json", transactionSchema),
-        async (c) => {
-          const { userId, ...body } = c.req.valid("json");
-          const user = c.var.user;
-          await assertUsableGroup(db, user, body.groupId);
-          const currency = await depositCurrency(user.workspaceId);
-          const owner =
-            (await chosenUserId(db, user, userId, body.groupId)) ?? user.id;
-          const [created] = await db
-            .insert(depositTransactions)
-            .values({
-              ...body,
-              currency,
-              workspaceId: user.workspaceId,
-              userId: owner,
-            })
-            .returning(transactionColumns);
-          return c.json<DepositTransaction>(created!, 201);
-        },
-      )
-      .put(
-        "/deposit/transactions/:id",
-        editor,
-        validate("json", transactionSchema),
-        async (c) => {
-          const { userId, ...body } = c.req.valid("json");
-          const user = c.var.user;
-          const id = await findTransaction(user, c.req.param("id"));
-          await assertUsableGroup(db, user, body.groupId);
-          // Keeps the user unless the admin picked another one.
-          const owner = await chosenUserId(db, user, userId, body.groupId);
-          const [updated] = await db
-            .update(depositTransactions)
-            .set({ ...body, ...(owner && { userId: owner }) })
-            .where(eq(depositTransactions.id, id))
-            .returning(transactionColumns);
-          return c.json<DepositTransaction>(updated!);
-        },
-      )
-      .delete("/deposit/transactions/:id", editor, async (c) => {
-        const id = await findTransaction(c.var.user, c.req.param("id"));
-        await db
-          .delete(depositTransactions)
-          .where(eq(depositTransactions.id, id));
-        return c.body(null, 204);
-      })
       // Rates apply to the whole deposit, so everyone in the workspace sees them all.
       .get("/deposit/rates", reader, async (c) =>
         c.json<DepositRate[]>(
@@ -254,10 +159,11 @@ export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
         const user = c.var.user;
         const { workspaceId } = user;
         const [transactions, rates, groupRows] = await Promise.all([
-          db
-            .select(transactionColumns)
-            .from(depositTransactions)
-            .where(eq(depositTransactions.workspaceId, workspaceId)),
+          savingsTransactions(
+            db,
+            "deposit",
+            eq(transfers.workspaceId, workspaceId),
+          ),
           db
             .select(rateColumns)
             .from(depositRates)

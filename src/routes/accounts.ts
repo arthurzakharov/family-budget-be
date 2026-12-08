@@ -4,14 +4,14 @@ import { z } from "zod";
 import type { Db } from "@/db/client";
 import {
   accountIcons,
+  accountPurpose,
   accounts,
   transfers,
   moneySource,
-  transferSide,
 } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
-import { accountBalances, usedAccounts } from "@/lib/accounts";
+import { accountBalances, usedAccounts, usedPurposes } from "@/lib/accounts";
 import { recordCurrency } from "@/lib/currencies";
 import { iconType, MAX_ICON_BYTES } from "@/lib/icons";
 import { visibleRecord, visibleTo } from "@/lib/records";
@@ -20,15 +20,33 @@ import type { CurrentUser } from "@/lib/sessions";
 import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
-import type { Account, Transfer, CurrencyCode } from "@/types/responses";
+import type {
+  Account,
+  AccountPurpose,
+  Transfer,
+  CurrencyCode,
+} from "@/types/responses";
+
+const purpose = z.enum(accountPurpose.enumValues, {
+  error: "errors.accountPurpose",
+});
+
+/** At least one purpose, each once, in list order. */
+const purposes = z
+  .array(purpose, { error: "errors.accountPurposes" })
+  .min(1, { error: "errors.accountPurposes" })
+  .transform((picked) =>
+    accountPurpose.enumValues.filter((p) => picked.includes(p)),
+  );
 
 /**
- * Editing keeps the kind and currency: they never change. The IBAN and the
- * opening balance and its day stay when left out.
+ * Editing keeps the kind and currency: they never change. The IBAN, the
+ * purposes and the opening balance and its day stay when left out.
  */
 const accountSchema = z.object({
   name: Schemas.name,
   iban: Schemas.iban.optional(),
+  purposes: purposes.optional(),
   openingBalanceCents: Schemas.balanceCents.optional(),
   openingDate: Schemas.date("errors.openingDate").nullable().optional(),
 });
@@ -58,47 +76,67 @@ const ICON_HEADERS = {
   "X-Content-Type-Options": "nosniff",
 };
 
-const side = z.enum(transferSide.enumValues, {
-  error: "errors.transferSide",
-});
+/** A side's purpose; `null` without its account (outside the books). */
+const sidePurpose = purpose.nullish().transform((value) => value ?? null);
 
+/** Checks one side: an account needs its purpose (400 `errors.accountPurpose` at `path`); outside the books has none. */
+function withPurpose(
+  accountId: string | null,
+  purpose: AccountPurpose | null,
+  ctx: z.RefinementCtx<unknown>,
+  path: string,
+): AccountPurpose | null {
+  if (accountId === null) return null;
+  if (purpose === null) {
+    ctx.addIssue({
+      code: "custom",
+      message: "errors.accountPurpose",
+      path: [path],
+    });
+  }
+  return purpose;
+}
+
+/**
+ * Each side is an account and one of its purposes, or outside the books
+ * (money from before the records, or gone out of them); at least one side is
+ * an account, and the two differ.
+ */
 const transferSchema = z
   .object({
     groupId: Schemas.groupId,
     date: Schemas.date(),
-    fromSide: side,
     fromAccountId: Schemas.sideAccountId,
-    toSide: side,
+    fromPurpose: sidePurpose,
     toAccountId: Schemas.sideAccountId,
+    toPurpose: sidePurpose,
     amountCents: Schemas.amountCents,
     currency: Schemas.currency,
     note: Schemas.note,
     userId: Schemas.recordUserId,
   })
   .transform((t, ctx) => {
-    // Bank and cash sides need their account; crypto and the deposit never keep one.
-    const from = Schemas.withAccount(
-      { source: t.fromSide, accountId: t.fromAccountId },
+    const fromPurpose = withPurpose(
+      t.fromAccountId,
+      t.fromPurpose,
       ctx,
-      "fromAccountId",
+      "fromPurpose",
     );
-    const to = Schemas.withAccount(
-      { source: t.toSide, accountId: t.toAccountId },
-      ctx,
-      "toAccountId",
-    );
-    if (from.source === to.source && from.accountId === to.accountId) {
+    const toPurpose = withPurpose(t.toAccountId, t.toPurpose, ctx, "toPurpose");
+    if (t.fromAccountId === null && t.toAccountId === null) {
+      ctx.addIssue({
+        code: "custom",
+        message: "errors.account",
+        path: ["toAccountId"],
+      });
+    } else if (t.fromAccountId === t.toAccountId && fromPurpose === toPurpose) {
       ctx.addIssue({
         code: "custom",
         message: "errors.sameTransferSide",
-        path: ["toSide"],
+        path: ["toAccountId"],
       });
     }
-    return {
-      ...t,
-      fromAccountId: from.accountId,
-      toAccountId: to.accountId,
-    };
+    return { ...t, fromPurpose, toPurpose };
   });
 
 const accountColumns = {
@@ -109,6 +147,7 @@ const accountColumns = {
   iban: accounts.iban,
   openingBalanceCents: accounts.openingBalanceCents,
   openingDate: accounts.openingDate,
+  purposes: accounts.purposes,
 };
 
 const transferColumns = {
@@ -116,10 +155,10 @@ const transferColumns = {
   userId: transfers.userId,
   groupId: transfers.groupId,
   date: transfers.date,
-  fromSide: transfers.fromSide,
   fromAccountId: transfers.fromAccountId,
-  toSide: transfers.toSide,
+  fromPurpose: transfers.fromPurpose,
   toAccountId: transfers.toAccountId,
+  toPurpose: transfers.toPurpose,
   amountCents: transfers.amountCents,
   currency: transfers.currency,
   note: transfers.note,
@@ -129,8 +168,8 @@ const ACCOUNT_NOT_FOUND = "errors.accountNotFound";
 const TRANSFER_NOT_FOUND = "errors.recordNotFound";
 
 /**
- * Accounts (bank accounts and cash) and the transfers between them, crypto
- * and the deposit. Everyone reads the accounts with their balances (see
+ * Accounts (bank accounts and cash) with their purposes, and the transfers
+ * between them (see `transferSchema`). Everyone reads the accounts with their balances (see
  * `accountBalances`), only the admin adds, edits and deletes them; an
  * account a record uses cannot be deleted. Transfers work like other group records: everyone reads
  * them, non-viewers change them, both only within the user's groups.
@@ -185,6 +224,13 @@ export function createAccountRoutes(db: Db) {
     }
   }
 
+  /** Cash is everyday money only: 400 `errors.accountPurposes` otherwise. */
+  function assertKindPurposes(kind: string, picked: AccountPurpose[]) {
+    if (kind === "cash" && picked.some((p) => p !== "current")) {
+      throw new ApiError(400, "errors.accountPurposes");
+    }
+  }
+
   async function findTransfer(user: CurrentUser, id: string) {
     const [found] = await db
       .select(transferColumns)
@@ -199,10 +245,10 @@ export function createAccountRoutes(db: Db) {
     user: CurrentUser,
     body: {
       groupId: string;
-      fromSide: string;
       fromAccountId: string | null;
-      toSide: string;
+      fromPurpose: AccountPurpose | null;
       toAccountId: string | null;
+      toPurpose: AccountPurpose | null;
       currency?: CurrencyCode | undefined;
     },
   ): Promise<CurrencyCode> {
@@ -211,8 +257,8 @@ export function createAccountRoutes(db: Db) {
     return recordCurrency(db, {
       workspaceId: user.workspaceId,
       sides: [
-        { source: body.fromSide, accountId: body.fromAccountId },
-        { source: body.toSide, accountId: body.toAccountId },
+        { accountId: body.fromAccountId, purpose: body.fromPurpose ?? "" },
+        { accountId: body.toAccountId, purpose: body.toPurpose ?? "" },
       ],
       requested: body.currency,
     });
@@ -236,11 +282,13 @@ export function createAccountRoutes(db: Db) {
           kind,
           currency: requested,
           iban = null,
+          purposes = ["current"],
           openingBalanceCents = 0,
           openingDate = null,
         } = c.req.valid("json");
         const { workspaceId } = c.var.user;
         assertFree(await listAccounts(workspaceId), { name, iban });
+        assertKindPurposes(kind, purposes);
         const currency = await recordCurrency(db, {
           workspaceId,
           sides: [],
@@ -254,6 +302,7 @@ export function createAccountRoutes(db: Db) {
             name,
             currency,
             iban,
+            purposes,
             openingBalanceCents,
             openingDate,
           })
@@ -278,6 +327,7 @@ export function createAccountRoutes(db: Db) {
         const changes = {
           name: body.name,
           iban: body.iban === undefined ? found.iban : body.iban,
+          purposes: body.purposes ?? found.purposes,
           openingBalanceCents:
             body.openingBalanceCents ?? found.openingBalanceCents,
           openingDate:
@@ -286,6 +336,12 @@ export function createAccountRoutes(db: Db) {
               : body.openingDate,
         };
         assertFree(all, changes, found.id);
+        assertKindPurposes(found.kind, changes.purposes);
+        // Records keep the purposes they use.
+        const used = await usedPurposes(db, found.id);
+        if ([...used].some((p) => !changes.purposes.includes(p))) {
+          throw new ApiError(400, "errors.purposeInUse");
+        }
         await db.update(accounts).set(changes).where(eq(accounts.id, found.id));
         return c.json<Account>(await listedAccount(workspaceId, found.id));
       },

@@ -1,4 +1,4 @@
-import { and, eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, or, sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import type { Db } from "@/db/client";
 import {
@@ -8,6 +8,7 @@ import {
   plannedPayments,
 } from "@/db/schema";
 import { today } from "@/lib/dates";
+import type { AccountPurpose } from "@/types/responses";
 
 /** Ids of the workspace's accounts that some record uses. */
 export async function usedAccounts(
@@ -38,10 +39,54 @@ export async function usedAccounts(
 }
 
 /**
+ * The purposes of the account that records use: the transfers' sides, and
+ * `current` for its entries and planned payments.
+ */
+export async function usedPurposes(
+  db: Db,
+  accountId: string,
+): Promise<Set<AccountPurpose>> {
+  const [entry, payment, moves] = await Promise.all([
+    db
+      .select({ id: expenseEntries.id })
+      .from(expenseEntries)
+      .where(eq(expenseEntries.accountId, accountId))
+      .limit(1),
+    db
+      .select({ id: plannedPayments.id })
+      .from(plannedPayments)
+      .where(eq(plannedPayments.accountId, accountId))
+      .limit(1),
+    db
+      .selectDistinct({
+        fromAccountId: transfers.fromAccountId,
+        fromPurpose: transfers.fromPurpose,
+        toAccountId: transfers.toAccountId,
+        toPurpose: transfers.toPurpose,
+      })
+      .from(transfers)
+      .where(
+        or(
+          eq(transfers.fromAccountId, accountId),
+          eq(transfers.toAccountId, accountId),
+        ),
+      ),
+  ]);
+  const used = new Set<AccountPurpose>();
+  if (entry.length + payment.length > 0) used.add("current");
+  for (const m of moves) {
+    if (m.fromAccountId === accountId && m.fromPurpose) used.add(m.fromPurpose);
+    if (m.toAccountId === accountId && m.toPurpose) used.add(m.toPurpose);
+  }
+  return used;
+}
+
+/**
  * What each of the workspace's accounts holds at the end of `day` (today by
  * default), in cents of its currency: its opening balance, plus the income,
  * less the expenses, plus the transfers in, less the transfers out that are
- * dated after its opening day and not after `day`. Every record counts,
+ * dated after its opening day and not after `day`. Only everyday (`current`)
+ * money counts: the deposit or ETF savings an account also holds do not. Every record counts,
  * whichever group it is of.
  */
 export async function accountBalances(
@@ -80,7 +125,7 @@ export async function accountBalances(
       })
       .from(transfers)
       .innerJoin(accounts, eq(accounts.id, transfers.fromAccountId))
-      .where(counts(transfers.date))
+      .where(and(counts(transfers.date), eq(transfers.fromPurpose, "current")))
       .groupBy(transfers.fromAccountId),
     db
       .select({
@@ -89,7 +134,7 @@ export async function accountBalances(
       })
       .from(transfers)
       .innerJoin(accounts, eq(accounts.id, transfers.toAccountId))
-      .where(counts(transfers.date))
+      .where(and(counts(transfers.date), eq(transfers.toPurpose, "current")))
       .groupBy(transfers.toAccountId),
   ]);
   const balances = new Map(opening.map((a) => [a.id, a.cents]));

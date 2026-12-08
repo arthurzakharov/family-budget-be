@@ -86,34 +86,11 @@ export const moneySource = z
 /** The account of an entry's or planned payment's money, bank or cash. */
 export const accountId = z.uuid({ error: "errors.account" });
 
-/** An account's id on a transfer side; required for bank and cash (see `withAccount`). */
+/** An account's id on a transfer side; `null` (left out) is outside the books. */
 export const sideAccountId = z
   .uuid({ error: "errors.account" })
   .nullish()
   .transform((value) => value ?? null);
-
-/** Whether money on this side sits in one of the workspace's accounts. */
-export const hasAccount = (source: string): boolean =>
-  source === "bank" || source === "cash";
-
-/**
- * Checks a body's `source` and `accountId` together: bank and cash money need
- * an account (400 `errors.account` at `path`), any other source never keeps
- * one. Whether the account is of the source's kind is checked against the
- * database (see `recordCurrency`).
- */
-export function withAccount<
-  T extends { source: string; accountId: string | null },
->(value: T, ctx: z.RefinementCtx<unknown>, path = "accountId"): T {
-  if (hasAccount(value.source) && value.accountId === null) {
-    ctx.addIssue({
-      code: "custom",
-      message: "errors.account",
-      path: [path],
-    });
-  }
-  return hasAccount(value.source) ? value : { ...value, accountId: null };
-}
 
 /** A record's currency; left out, it is its account's, or the default without one. */
 export const currency = z

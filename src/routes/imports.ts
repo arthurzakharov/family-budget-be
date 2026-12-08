@@ -2,7 +2,12 @@ import { Hono } from "hono";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import { accounts, expenseEntries, transfers } from "@/db/schema";
+import {
+  accountPurpose,
+  accounts,
+  expenseEntries,
+  transfers,
+} from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId } from "@/lib/access";
 import { decodeText } from "@/lib/csv";
@@ -20,7 +25,9 @@ import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
 import type {
+  AccountPurpose,
   CurrencyCode,
+  ImportChoice,
   ImportPreview,
   ImportResult,
   ImportSuspect,
@@ -49,11 +56,35 @@ const previewSchema = z.object({
   transferAccountId,
 });
 
+/** Row keys and their purposes, as JSON: `{"<key>": "etf"}` (see `ImportPreview.choices`). */
+const purposes = z
+  .string({ error: "errors.importPurpose" })
+  .optional()
+  .transform((text, ctx): Map<string, AccountPurpose> => {
+    if (text === undefined || text === "") return new Map();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+    const read = z
+      .record(z.string(), z.enum(accountPurpose.enumValues))
+      .safeParse(parsed);
+    if (!read.success) {
+      ctx.addIssue({ code: "custom", message: "errors.importPurpose" });
+      return new Map();
+    }
+    return new Map(Object.entries(read.data));
+  });
+
 const importSchema = z.object({
   file,
   accountId: Schemas.accountId,
   /** Needed when there are transfer rows no IBAN tells the account of (top-ups). */
   transferAccountId,
+  /** The purpose of each choice's account (see `ImportPreview.choices`). */
+  purposes,
   groupId: Schemas.groupId,
   userId: Schemas.recordUserId,
   /** Keys of suspects (see `ImportPreview.suspects`) that are separate payments, to import anyway. */
@@ -68,6 +99,7 @@ type ImportAccount = {
   kind: MoneySource;
   currency: CurrencyCode;
   iban: string | null;
+  purposes: AccountPurpose[];
 };
 
 /**
@@ -77,13 +109,49 @@ type ImportAccount = {
  */
 type RoutedRow = StatementRow & { other: ImportAccount | null };
 
-/** A transfer row's two ends: money in comes from the other account; money out goes to it. */
-const endsOf = (
+/** A transfer's end: an account and the purpose there. */
+type End = { id: string; purpose: AccountPurpose };
+
+/**
+ * A transfer row's two ends: money in comes from the other account; money
+ * out goes to it. The import's account takes its everyday money; the other
+ * account its only purpose, or `purpose` when it has several.
+ */
+function endsOf(
   row: StatementRow,
   account: ImportAccount,
   other: ImportAccount,
-): [ImportAccount, ImportAccount] =>
-  row.kind === "income" ? [other, account] : [account, other];
+  purpose?: AccountPurpose,
+): [End, End] {
+  const own: End = { id: account.id, purpose: "current" };
+  const far: End = {
+    id: other.id,
+    purpose:
+      purpose ?? (other.purposes.length === 1 ? other.purposes[0]! : "current"),
+  };
+  return row.kind === "income" ? [far, own] : [own, far];
+}
+
+/** Whether a transfer row has to be told which of its other account's purposes it is of. */
+const needsPurpose = (row: RoutedRow): boolean =>
+  row.other !== null && row.other.purposes.length > 1;
+
+/** The rows that need their purpose picked, as the preview lists them. */
+const choicesOf = (rows: RoutedRow[]): ImportChoice[] =>
+  rows
+    .filter(needsPurpose)
+    .map((r) => ({
+      key: r.key,
+      date: r.date,
+      kind: r.kind,
+      amountCents: r.amountCents,
+      currency: r.currency,
+      place: r.place,
+      details: r.details,
+      accountId: r.other!.id,
+      purposes: r.other!.purposes,
+    }))
+    .toSorted((a, b) => a.date.localeCompare(b.date));
 
 /** Whether some transfer rows (top-ups) need their other account picked: no IBAN tells it. */
 const needsTopUps = (rows: RoutedRow[]) =>
@@ -106,7 +174,9 @@ const withTopUps = (rows: RoutedRow[], topUps: ImportAccount): RoutedRow[] =>
  * kind, or none, waiting for the admin to give the place one. Rows that move
  * money between the household's own accounts become transfers instead: rows
  * to or from the IBAN of another of the workspace's accounts, with it; the
- * format's transfer rows (top-ups), with `transferAccountId`.
+ * format's transfer rows (top-ups), with `transferAccountId`. A transfer
+ * row to an account with several purposes (the deposit and ETFs, say) is of
+ * the one the user picks for it (`purposes`).
  * Both are for non-viewers, within their groups.
  */
 export function createImportRoutes(db: Db) {
@@ -119,10 +189,14 @@ export function createImportRoutes(db: Db) {
     kind: accounts.kind,
     currency: accounts.currency,
     iban: accounts.iban,
+    purposes: accounts.purposes,
   };
 
   /** The workspace's account, or 400 `errors.account`. */
-  async function findAccount(user: CurrentUser, id: string) {
+  async function findAccount(
+    user: CurrentUser,
+    id: string,
+  ): Promise<ImportAccount> {
     const [found] = await db
       .select(accountColumns)
       .from(accounts)
@@ -137,7 +211,8 @@ export function createImportRoutes(db: Db) {
    * The other account of a statement's transfers, or 400
    * `errors.importTransferAccount` when it is missing or the import's own
    * account, `errors.account` when it is not the workspace's and
-   * `errors.importCurrency` when it is in another currency.
+   * `errors.importCurrency` when it is in another currency and
+   * `errors.accountPurpose` when it holds no everyday money.
    */
   async function findTransferAccount(
     user: CurrentUser,
@@ -151,7 +226,11 @@ export function createImportRoutes(db: Db) {
     if (other.currency !== account.currency) {
       throw new ApiError(400, "errors.importCurrency");
     }
-    return other;
+    if (!other.purposes.includes("current")) {
+      throw new ApiError(400, "errors.accountPurpose");
+    }
+    // Top-ups come from its everyday money.
+    return { ...other, purposes: ["current"] };
   }
 
   /**
@@ -303,7 +382,11 @@ export function createImportRoutes(db: Db) {
         const account = accountId ? await findAccount(user, accountId) : null;
         const routed = await route(user, statement, account);
         let rows = routed;
-        let found = { duplicates: 0, suspects: [] as ImportSuspect[] };
+        let found = {
+          fresh: routed,
+          duplicates: 0,
+          suspects: [] as ImportSuspect[],
+        };
         if (account) {
           if (transferAccountId && needsTopUps(rows)) {
             rows = withTopUps(
@@ -319,6 +402,7 @@ export function createImportRoutes(db: Db) {
           rows: rows.length,
           transfers: rows.filter((r) => r.transfer).length,
           topUps: needsTopUps(routed),
+          choices: choicesOf(found.fresh),
           skipped: statement.skipped,
           duplicates: found.duplicates,
           suspects: found.suspects,
@@ -337,6 +421,7 @@ export function createImportRoutes(db: Db) {
           file: f,
           accountId,
           transferAccountId,
+          purposes: picked,
           groupId,
           userId,
           keep,
@@ -345,6 +430,10 @@ export function createImportRoutes(db: Db) {
         const statement = await read(f);
         if (!statement.format) throw new ApiError(400, "errors.importFormat");
         const account = await findAccount(user, accountId);
+        // Statements are of everyday money.
+        if (!account.purposes.includes("current")) {
+          throw new ApiError(400, "errors.accountPurpose");
+        }
         if (statement.rows.some((r) => r.currency !== account.currency)) {
           throw new ApiError(400, "errors.importCurrency");
         }
@@ -368,6 +457,16 @@ export function createImportRoutes(db: Db) {
         const rows = fresh.filter((r) => !dropped.has(r.key));
         const entryRows = rows.filter((r) => !r.transfer);
         const transferRows = rows.filter((r) => r.transfer);
+        // Each row to an account with several purposes says which one: one of them.
+        for (const r of transferRows.filter(needsPurpose)) {
+          const purpose = picked.get(r.key);
+          if (purpose === undefined) {
+            throw new ApiError(400, "errors.importPurpose");
+          }
+          if (!r.other!.purposes.includes(purpose)) {
+            throw new ApiError(400, "errors.accountPurpose");
+          }
+        }
 
         const moved =
           transferRows.length === 0
@@ -376,16 +475,21 @@ export function createImportRoutes(db: Db) {
                 .insert(transfers)
                 .values(
                   transferRows.map((r) => {
-                    const [from, to] = endsOf(r, account, r.other!);
+                    const [from, to] = endsOf(
+                      r,
+                      account,
+                      r.other!,
+                      picked.get(r.key),
+                    );
                     return {
                       workspaceId: user.workspaceId,
                       userId: owner,
                       groupId,
                       date: r.date,
-                      fromSide: from.kind,
                       fromAccountId: from.id,
-                      toSide: to.kind,
+                      fromPurpose: from.purpose,
                       toAccountId: to.id,
+                      toPurpose: to.purpose,
                       amountCents: r.amountCents,
                       currency: account.currency,
                       importKey: r.key,

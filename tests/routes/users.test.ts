@@ -155,12 +155,14 @@ describe("users", () => {
     const ws = await setupWorkspace(db);
     const tx = await ws.contributor.json<{ id: string }>(
       "POST",
-      "/deposit/transactions",
+      "/crypto/transactions",
       {
         groupId: ws.g1.id,
-        type: "deposit",
+        coin: "BTC",
+        type: "buy",
         date: "2026-01-01",
-        amountCents: 100,
+        amount: 1,
+        price: 100,
       },
       201,
     );
@@ -177,7 +179,7 @@ describe("users", () => {
     ).toBe("workspace");
     const list = await ws.admin.json<{ id: string; userId: string | null }[]>(
       "GET",
-      "/deposit/transactions",
+      "/crypto/transactions",
     );
     expect(list).toEqual([
       expect.objectContaining({ id: tx.id, userId: null }),

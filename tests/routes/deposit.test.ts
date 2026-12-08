@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
 import type {
+  Account,
   DepositRate,
+  Transfer,
   DepositTransaction,
   ErrorResponse,
   InterestSummary,
@@ -17,185 +19,116 @@ beforeAll(async () => {
 const codeOf = async (res: Response): Promise<string | undefined> =>
   ((await res.json()) as ErrorResponse).code;
 
-const tx = (groupId: string, over: object = {}) => ({
+/** Trade Republic: the deposit and ETFs, no everyday money; and a bank account to move money from. */
+async function withSavings(ws: Awaited<ReturnType<typeof setupWorkspace>>) {
+  const add = (body: object) =>
+    ws.admin.json<Account>("POST", "/expenses/accounts", body, 201);
+  return {
+    tr: await add({
+      name: "Trade Republic",
+      kind: "bank",
+      purposes: ["deposit", "etf"],
+    }),
+    bank: await add({ name: "Sparkasse", kind: "bank" }),
+  };
+}
+
+/** A transfer into `purpose` at `account`, from outside the books (`from` null) or from an account's everyday money. */
+const into = (
+  groupId: string,
+  account: Account,
+  purpose: string,
+  over: object = {},
+  from: Account | null = null,
+) => ({
   groupId,
-  type: "deposit",
   date: "2026-01-01",
+  fromAccountId: from?.id ?? null,
+  fromPurpose: from ? "current" : null,
+  toAccountId: account.id,
+  toPurpose: purpose,
   amountCents: 36_500_000,
   ...over,
 });
 
-describe("deposit transactions", () => {
-  test("users add transactions under their own name and see only their groups", async () => {
+describe("savings transactions", () => {
+  test("transfers to and from the deposit and ETFs are their transactions", async () => {
     const ws = await setupWorkspace(db);
+    const { tr, bank } = await withSavings(ws);
 
-    const mine = await ws.contributor.json<DepositTransaction>(
+    const before = await ws.contributor.json<Transfer>(
       "POST",
-      "/deposit/transactions",
-      tx(ws.g1.id, { userId: ws.users.other.id }),
+      "/expenses/transfers",
+      into(ws.g1.id, tr, "deposit", { note: "Summer" }),
       201,
     );
-    await ws.other.json("POST", "/deposit/transactions", tx(ws.g2.id), 201);
+    const fromBank = await ws.other.json<Transfer>(
+      "POST",
+      "/expenses/transfers",
+      into(ws.g2.id, tr, "deposit", { date: "2026-01-05" }, bank),
+      201,
+    );
+    // Moved from the deposit to ETFs: out of one, into the other.
+    const moved = await ws.contributor.json<Transfer>(
+      "POST",
+      "/expenses/transfers",
+      {
+        ...into(ws.g1.id, tr, "etf", { date: "2026-01-10", amountCents: 1000 }),
+        fromAccountId: tr.id,
+        fromPurpose: "deposit",
+      },
+      201,
+    );
 
-    expect(mine).toEqual({
-      id: expect.any(String),
-      userId: ws.users.contributor.id,
-      groupId: ws.g1.id,
-      date: "2026-01-01",
-      type: "deposit",
-      amountCents: 36_500_000,
+    const common = {
       currency: "EUR",
-    });
+      accountId: tr.id,
+    };
     expect(await ws.viewer.json("GET", "/deposit/transactions")).toEqual([
-      mine,
+      {
+        ...common,
+        id: `${before.id}:deposit`,
+        transferId: before.id,
+        userId: ws.users.contributor.id,
+        groupId: ws.g1.id,
+        date: "2026-01-01",
+        type: "deposit",
+        amountCents: 36_500_000,
+        otherAccountId: null,
+        otherPurpose: null,
+        note: "Summer",
+      },
+      {
+        ...common,
+        id: `${moved.id}:withdrawal`,
+        transferId: moved.id,
+        userId: ws.users.contributor.id,
+        groupId: ws.g1.id,
+        date: "2026-01-10",
+        type: "withdrawal",
+        amountCents: 1000,
+        otherAccountId: tr.id,
+        otherPurpose: "etf",
+        note: "",
+      },
     ]);
     expect(
-      await ws.admin.json<unknown[]>("GET", "/deposit/transactions"),
-    ).toHaveLength(2);
-  });
-
-  test("viewers cannot add, and nobody adds to a group they are not in", async () => {
-    const ws = await setupWorkspace(db);
-    const other = await setupWorkspace(db);
-
-    const viewer = await ws.viewer.request(
-      "POST",
-      "/deposit/transactions",
-      tx(ws.g1.id),
+      await ws.admin.json<DepositTransaction[]>("GET", "/deposit/transactions"),
+    ).toContainEqual(
+      expect.objectContaining({
+        transferId: fromBank.id,
+        otherAccountId: bank.id,
+        otherPurpose: "current",
+      }),
     );
-    expect(viewer.status).toBe(403);
-    for (const groupId of [ws.g2.id, other.g1.id]) {
-      const res = await ws.contributor.request(
-        "POST",
-        "/deposit/transactions",
-        tx(groupId),
-      );
-      expect(await codeOf(res)).toBe("errors.group");
-    }
-  });
-
-  test("validates the body with translation keys", async () => {
-    const ws = await setupWorkspace(db);
-
-    const cases: [object, string][] = [
-      [{ groupId: "x" }, "errors.group"],
-      [{ type: "gift" }, "errors.type"],
-      [{ date: "2026-02-30" }, "errors.date"],
-      [{ amountCents: 0 }, "errors.amount"],
-      [{ amountCents: 1.5 }, "errors.amount"],
-    ];
-    for (const [over, code] of cases) {
-      const res = await ws.contributor.request(
-        "POST",
-        "/deposit/transactions",
-        tx(ws.g1.id, over),
-      );
-      expect(res.status).toBe(400);
-      expect(await codeOf(res)).toBe(code);
-    }
-  });
-
-  test("the admin adds under, and moves to, a non-admin user", async () => {
-    const ws = await setupWorkspace(db);
-
-    for (const userId of [undefined, ws.users.admin.id, crypto.randomUUID()]) {
-      const res = await ws.admin.request(
-        "POST",
-        "/deposit/transactions",
-        tx(ws.g1.id, { userId }),
-      );
-      expect(await codeOf(res)).toBe("errors.user");
-    }
-    const created = await ws.admin.json<DepositTransaction>(
-      "POST",
-      "/deposit/transactions",
-      tx(ws.g2.id, { userId: ws.users.other.id }),
-      201,
-    );
-    expect(created.userId).toBe(ws.users.other.id);
-
-    const moved = await ws.admin.json<DepositTransaction>(
-      "PUT",
-      `/deposit/transactions/${created.id}`,
-      tx(ws.g1.id, { userId: ws.users.contributor.id, amountCents: 5 }),
-    );
-    expect(moved).toMatchObject({
-      userId: ws.users.contributor.id,
-      groupId: ws.g1.id,
-      amountCents: 5,
-    });
-    // A user only gets records of their own groups, both when added and when moved.
-    for (const [method, url] of [
-      ["POST", "/deposit/transactions"],
-      ["PUT", `/deposit/transactions/${created.id}`],
-    ] as const) {
-      const res = await ws.admin.request(
-        method,
-        url,
-        tx(ws.g2.id, { userId: ws.users.contributor.id }),
-      );
-      expect(res.status).toBe(400);
-      expect(await codeOf(res)).toBe("errors.userGroup");
-    }
-  });
-
-  test("editing keeps the user, deleting removes the transaction", async () => {
-    const ws = await setupWorkspace(db);
-    const created = await ws.contributor.json<DepositTransaction>(
-      "POST",
-      "/deposit/transactions",
-      tx(ws.g1.id),
-      201,
-    );
-
-    const edited = await ws.admin.json<DepositTransaction>(
-      "PUT",
-      `/deposit/transactions/${created.id}`,
-      tx(ws.g1.id, { type: "withdrawal", userId: ws.users.contributor.id }),
-    );
-    const byContributor = await ws.contributor.json<DepositTransaction>(
-      "PUT",
-      `/deposit/transactions/${created.id}`,
-      tx(ws.g1.id, { amountCents: 7 }),
-    );
-    expect(edited.type).toBe("withdrawal");
-    expect(byContributor).toMatchObject({
-      userId: ws.users.contributor.id,
-      amountCents: 7,
-    });
-
-    const deleted = await ws.contributor.request(
-      "DELETE",
-      `/deposit/transactions/${created.id}`,
-    );
-    expect(deleted.status).toBe(204);
-    expect(await ws.contributor.json("GET", "/deposit/transactions")).toEqual(
-      [],
-    );
-  });
-
-  test("transactions of other groups are not found", async () => {
-    const ws = await setupWorkspace(db);
-    const created = await ws.other.json<DepositTransaction>(
-      "POST",
-      "/deposit/transactions",
-      tx(ws.g2.id),
-      201,
-    );
-
-    for (const id of [created.id, "nope", crypto.randomUUID()]) {
-      const put = await ws.contributor.request(
-        "PUT",
-        `/deposit/transactions/${id}`,
-        tx(ws.g1.id),
-      );
-      const del = await ws.contributor.request(
-        "DELETE",
-        `/deposit/transactions/${id}`,
-      );
-      expect([put.status, del.status]).toEqual([404, 404]);
-      expect(await codeOf(del)).toBe("errors.transactionNotFound");
-    }
+    expect(await ws.viewer.json("GET", "/etf/transactions")).toEqual([
+      expect.objectContaining({
+        id: `${moved.id}:deposit`,
+        type: "deposit",
+        accountId: tr.id,
+        otherPurpose: "deposit",
+      }),
+    ]);
   });
 });
 
@@ -315,16 +248,24 @@ describe("deposit interest", () => {
       { ratePercent: 1, from: null, till: null },
       201,
     );
+    const { tr } = await withSavings(ws);
     await ws.contributor.json(
       "POST",
-      "/deposit/transactions",
-      tx(ws.g1.id, { amountCents: 27_375_000 }),
+      "/expenses/transfers",
+      into(ws.g1.id, tr, "deposit", { amountCents: 27_375_000 }),
       201,
     );
     await ws.other.json(
       "POST",
-      "/deposit/transactions",
-      tx(ws.g2.id, { amountCents: 9_125_000 }),
+      "/expenses/transfers",
+      into(ws.g2.id, tr, "deposit", { amountCents: 9_125_000 }),
+      201,
+    );
+    // ETF savings earn no deposit interest.
+    await ws.other.json(
+      "POST",
+      "/expenses/transfers",
+      into(ws.g2.id, tr, "etf", { amountCents: 9_125_000 }),
       201,
     );
 

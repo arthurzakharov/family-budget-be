@@ -80,7 +80,9 @@ export async function findLikeEntries(
 
 /**
  * For each of `looks`, the transfers the user may see that move its amount
- * between the same two accounts, the same way, on its day.
+ * between the same two accounts, the same way, on its day. A side outside
+ * the books matches any account: whoever added it by hand did not say where
+ * the money came from or went.
  */
 export async function findLikeTransfers(
   db: Db,
@@ -113,8 +115,8 @@ export async function findLikeTransfers(
           t.date === look.date &&
           t.amountCents === look.amountCents &&
           t.currency === look.currency &&
-          t.fromAccountId === look.fromAccountId &&
-          t.toAccountId === look.toAccountId,
+          (t.fromAccountId ?? look.fromAccountId) === look.fromAccountId &&
+          (t.toAccountId ?? look.toAccountId) === look.toAccountId,
       )
       .map(({ id, userId, note }) => ({ id, userId, note })),
   );

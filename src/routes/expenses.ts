@@ -129,7 +129,9 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
     await assertUsableGroup(db, user, body.groupId);
     const currency = await recordCurrency(db, {
       workspaceId: user.workspaceId,
-      sides: [{ source: body.source, accountId: body.accountId }],
+      sides: [
+        { source: body.source, accountId: body.accountId, purpose: "current" },
+      ],
       requested: body.currency,
     });
     return { currency, category };

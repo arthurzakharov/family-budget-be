@@ -2,15 +2,11 @@
 @groupId = 00000000-0000-0000-0000-000000000000
 @accountId = 00000000-0000-0000-0000-000000000000
 
-### Deposit transactions
+### Deposit transactions: transfers to and from accounts' "deposit" purpose (add them as transfers, below)
 GET {{host}}/deposit/transactions
 
-### Add a deposit (admins also send "userId")
-POST {{host}}/deposit/transactions
-Origin: {{origin}}
-Content-Type: application/json
-
-{ "groupId": "{{groupId}}", "type": "deposit", "date": "2026-01-01", "amountCents": 100000 }
+### ETF transactions: transfers to and from accounts' "etf" purpose
+GET {{host}}/etf/transactions
 
 ### Deposit rates
 GET {{host}}/deposit/rates
@@ -76,7 +72,7 @@ POST {{host}}/expenses/accounts
 Origin: {{origin}}
 Content-Type: application/json
 
-{ "name": "Trade Republic", "kind": "bank", "currency": "EUR", "iban": "DE52 0000 0000 0000 0000 03" }
+{ "name": "Trade Republic", "kind": "bank", "currency": "EUR", "iban": "DE52 0000 0000 0000 0000 03", "purposes": ["deposit", "etf"] }
 
 ### Rename and set the real IBAN (admin; leave "iban" out to keep it)
 PUT {{host}}/expenses/accounts/{{accountId}}
@@ -84,6 +80,24 @@ Origin: {{origin}}
 Content-Type: application/json
 
 { "name": "Sparkasse", "iban": "DE09 0000 0000 0000 0000 01" }
+
+### Change what an account is for (admin; "current", "deposit", "etf"; cash is only "current")
+PUT {{host}}/expenses/accounts/{{accountId}}
+Origin: {{origin}}
+Content-Type: application/json
+
+{ "name": "Trade Republic", "purposes": ["deposit", "etf"] }
+
+### Transfers
+GET {{host}}/expenses/transfers
+
+### Put money into the deposit from outside the books, e.g. before the statements start (admins also send "userId")
+# A side without an account (null) is outside the books; with one, it names one of the account's purposes.
+POST {{host}}/expenses/transfers
+Origin: {{origin}}
+Content-Type: application/json
+
+{ "groupId": "{{groupId}}", "date": "2026-07-01", "fromAccountId": null, "toAccountId": "{{accountId}}", "toPurpose": "deposit", "amountCents": 100000 }
 
 ### Remove the IBAN (admin; null or "")
 PUT {{host}}/expenses/accounts/{{accountId}}

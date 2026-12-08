@@ -117,16 +117,32 @@ type GroupRecord = {
   date: string;
 };
 
-export type DepositTransactionType = "deposit" | "withdrawal";
+export type SavingsTransactionType = "deposit" | "withdrawal";
+
+/**
+ * Money put into or taken out of savings (the deposit or ETFs): a transfer to
+ * or from an account's purpose, seen from the savings' side. It is changed
+ * and deleted as that transfer.
+ */
+export type SavingsTransaction = GroupRecord & {
+  /** The transfer it is a side of (its `id` is unique: a transfer between two savings is two transactions). */
+  transferId: string;
+  type: SavingsTransactionType;
+  /** Positive, in cents of `currency`. */
+  amountCents: number;
+  currency: CurrencyCode;
+  /** The account holding the savings. */
+  accountId: string;
+  /** Where the money came from or went to; `null`: outside the books. */
+  otherAccountId: string | null;
+  otherPurpose: AccountPurpose | null;
+  note: string;
+};
+
+export type DepositTransactionType = SavingsTransactionType;
 
 /** Money put into or taken out of the deposit. */
-export type DepositTransaction = GroupRecord & {
-  type: DepositTransactionType;
-  /** Positive, in euro cents. */
-  amountCents: number;
-  /** For now always EUR. */
-  currency: CurrencyCode;
-};
+export type DepositTransaction = SavingsTransaction;
 
 /** The deposit's yearly interest rate over a period. */
 export type DepositRate = {
@@ -287,6 +303,12 @@ export type ImportPreview = {
   transfers: number;
   /** Whether there are top-ups, whose account (`transferAccountId`) the import needs. */
   topUps: boolean;
+  /**
+   * New transfer rows to or from an account with several purposes: the
+   * import needs to be told which one each is of (`purposes`), e.g. the
+   * deposit or ETFs. Oldest first.
+   */
+  choices: ImportChoice[];
   /** Rows that never become entries (e.g. not completed, or zero). */
   skipped: number;
   /** Of `rows`, those imported before, when an account was given; they are left out. */
@@ -304,6 +326,24 @@ export type ImportPreview = {
   /** First and last day of `rows`, `YYYY-MM-DD`; `null` without rows. */
   from: string | null;
   till: string | null;
+};
+
+/** A transfer row whose other account has several purposes; see `ImportPreview.choices`. */
+export type ImportChoice = {
+  /** The row's fingerprint; the key of its purpose in `purposes`. */
+  key: string;
+  date: string;
+  /** income: money came from the other account; expense: it went there. */
+  kind: CategoryKind;
+  amountCents: number;
+  currency: CurrencyCode;
+  /** "" when the row does not say. */
+  place: string;
+  /** The statement's own text about the row (e.g. the payment reference); "" when none. */
+  details: string;
+  /** The other account, and the purposes to pick from. */
+  accountId: string;
+  purposes: AccountPurpose[];
 };
 
 /** An existing record an imported row looks like. */
@@ -362,13 +402,15 @@ export type Account = {
   currency: CurrencyCode;
   /** Its IBAN (no spaces, upper case); `null` when not given. Statement rows to or from it become transfers. */
   iban: string | null;
+  /** What it is used for, at least one, in this order: current, deposit, etf. Cash is only `current`. */
+  purposes: AccountPurpose[];
   /** What it held at the end of `openingDate` (e.g. read from the banking app), in cents; may be negative. */
   openingBalanceCents: number;
   /** The day of `openingBalanceCents`, `YYYY-MM-DD`; `null`: before every record. */
   openingDate: string | null;
   /**
-   * What it holds today: the opening balance plus the income, expenses and
-   * transfers dated after the opening day, of every group (an account's
+   * What it holds today as everyday (`current`) money: the opening balance
+   * plus the income, expenses and transfers dated after the opening day, of every group (an account's
    * money is the same whoever looks).
    */
   balanceCents: number;
@@ -381,21 +423,26 @@ export type Account = {
   inUse: boolean;
 };
 
-/** Where a transfer's money left from or arrived: a bank account, a cash account, crypto or the deposit. */
-export type TransferSide = "bank" | "cash" | "crypto" | "deposit";
+/**
+ * What an account's money is for: everyday money (`current`, its balance and
+ * entries), the interest-bearing deposit or ETF savings.
+ */
+export type AccountPurpose = "current" | "deposit" | "etf";
 
 /**
- * Money moved between bank accounts, cash, crypto and the deposit (a
- * withdrawal, money sent to crypto, put into the deposit...); neither income
- * nor expense.
+ * Money moved between the household's accounts and their purposes (a
+ * withdrawal, money put into the deposit or ETF savings...), or from outside
+ * the books into them or out of them; neither income nor expense.
  */
 export type Transfer = GroupRecord & {
-  fromSide: TransferSide;
-  /** The account it left when `fromSide` is the bank or cash, otherwise `null`. */
+  /** The account it left; `null`: it came from outside the books. */
   fromAccountId: string | null;
-  toSide: TransferSide;
-  /** The account it reached when `toSide` is the bank or cash, otherwise `null`. */
+  /** The purpose of `fromAccountId` it left, `null` with it. */
+  fromPurpose: AccountPurpose | null;
+  /** The account it reached; `null`: it went out of the books. */
   toAccountId: string | null;
+  /** The purpose of `toAccountId` it reached, `null` with it. */
+  toPurpose: AccountPurpose | null;
   /** Positive, in cents of `currency`. */
   amountCents: number;
   /** Accounts on either side are in this currency. */

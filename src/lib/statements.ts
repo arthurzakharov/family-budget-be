@@ -22,6 +22,8 @@ export type StatementRow = {
   currency: CurrencyCode;
   /** Where the money went or came from; "" when the row does not say. */
   place: string;
+  /** The row's own text about the payment (e.g. its reference), at most 200 characters; "" when none. */
+  details: string;
   /**
    * Money moved between the household's own accounts (e.g. a top-up from
    * another bank), which becomes a transfer instead of income or an expense.
@@ -127,6 +129,7 @@ const revolut: Format = {
       amountCents: Math.abs(net),
       currency,
       place: (row.Description ?? "").trim().slice(0, 100),
+      details: "",
       transfer: row.Type === "Topup",
       counterpartIban: null,
       startedAt: toMoment(row["Started Date"]),
@@ -194,6 +197,10 @@ const sparkasse: Format = {
       amountCents: Math.abs(amount),
       currency,
       place: place.replace(/\s+/g, " ").slice(0, 100),
+      details: (row.Verwendungszweck ?? "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 200),
       transfer: false,
       counterpartIban: toIban(row["Kontonummer/IBAN"]),
       startedAt: sent ? `${date} ${sent[4]}:${sent[5]}:00` : null,

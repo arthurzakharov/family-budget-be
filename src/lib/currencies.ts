@@ -3,7 +3,6 @@ import type { Db } from "@/db/client";
 import {
   accounts,
   cryptoTransactions,
-  depositTransactions,
   expenseEntries,
   plannedPayments,
   transfers,
@@ -87,7 +86,6 @@ export async function currenciesInUse(
       expenseEntries,
       plannedPayments,
       cryptoTransactions,
-      depositTransactions,
     ].map((table) =>
       db
         .selectDistinct({ currency: table.currency })
@@ -98,12 +96,20 @@ export async function currenciesInUse(
   return orderedCurrencies(used.flat().map((row) => row.currency));
 }
 
-/** One of a record's sides: where its money came from or went to, and the account there. */
-export type RecordSide = { source: string; accountId: string | null };
+/**
+ * One of a record's sides: the account its money came from or went to
+ * (`null`: outside the books), the purpose of that account it is of and, for
+ * entries and planned payments, the kind the account must be.
+ */
+export type RecordSide = {
+  accountId: string | null;
+  purpose: string;
+  source?: string;
+};
 
 type RecordCurrencyParams = {
   workspaceId: string;
-  /** The record's sides; `accountId` is `null` for crypto and the deposit. */
+  /** The record's sides. */
   sides: RecordSide[];
   /** The currency the body asked for, if any. */
   requested: CurrencyCode | undefined;
@@ -117,7 +123,8 @@ type RecordCurrencyParams = {
  * (400 `errors.currency`). Also throws
  * 400 `errors.account` unless every account is the workspace's, and
  * `errors.accountKind` unless each is of its side's kind (a bank account for
- * bank money, a cash account for cash).
+ * bank money, a cash account for cash), and `errors.accountPurpose` unless
+ * each has its side's purpose.
  */
 export async function recordCurrency(
   db: Db,
@@ -132,6 +139,7 @@ export async function recordCurrency(
         id: accounts.id,
         kind: accounts.kind,
         currency: accounts.currency,
+        purposes: accounts.purposes,
       })
       .from(accounts)
       .where(
@@ -143,9 +151,23 @@ export async function recordCurrency(
     if (found.length !== wanted.length) {
       throw new ApiError(400, "errors.account");
     }
-    const kinds = new Map(found.map((a) => [a.id, a.kind]));
-    if (sides.some((s) => s.accountId && kinds.get(s.accountId) !== s.source)) {
+    const byId = new Map(found.map((a) => [a.id, a]));
+    const atAccount = sides.flatMap((s) =>
+      s.accountId ? [{ ...s, account: byId.get(s.accountId)! }] : [],
+    );
+    if (
+      atAccount.some(
+        (s) => s.source !== undefined && s.account.kind !== s.source,
+      )
+    ) {
       throw new ApiError(400, "errors.accountKind");
+    }
+    if (
+      atAccount.some(
+        (s) => !(s.account.purposes as string[]).includes(s.purpose),
+      )
+    ) {
+      throw new ApiError(400, "errors.accountPurpose");
     }
     const currencies = new Set(found.map((a) => a.currency));
     const [currency] = currencies;

@@ -16,6 +16,7 @@ import { requestLog } from "@/middleware/request-log";
 import { createAuthRoutes } from "@/routes/auth";
 import { createCryptoRoutes } from "@/routes/crypto";
 import { createDepositRoutes } from "@/routes/deposit";
+import { createEtfRoutes } from "@/routes/etf";
 import { createAccountRoutes } from "@/routes/accounts";
 import { createBudgetRoutes } from "@/routes/budget";
 import { createCurrencyRoutes } from "@/routes/currencies";
@@ -83,6 +84,7 @@ export function createApp({
     .route("/", createUserRoutes(db))
     .route("/", createGroupRoutes(db))
     .route("/", createDepositRoutes({ db, today }))
+    .route("/", createEtfRoutes(db))
     .route("/", createCryptoRoutes({ db, prices, now }))
     .route("/", createExpenseRoutes({ db, today }))
     .route("/", createPlaceRoutes(db))

@@ -141,6 +141,13 @@
       "when": 1796749081817,
       "tag": "0019_account_icons",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796765090782,
+      "tag": "0020_account_purposes",
+      "breakpoints": true
     }
   ]
 }
