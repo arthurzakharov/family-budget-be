@@ -7,6 +7,7 @@ import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
 import { recordCurrency } from "@/lib/currencies";
 import { assertUsableCategory, workspaceCategories } from "@/lib/categories";
+import { momentOf } from "@/lib/dates";
 import { findLikeEntries } from "@/lib/lookalikes";
 import { placeIdFor, rememberCategory } from "@/lib/places";
 import { makeDueEntries } from "@/lib/planned-payments";
@@ -31,6 +32,11 @@ const entrySchema = z.object({
   groupId: Schemas.groupId,
   categoryId: z.string({ error: "errors.category" }),
   date: Schemas.date(),
+  /**
+   * The exact time of `date`, `HH:MM`; `null` or left out when not known.
+   * It becomes both when the payment started and when it was completed.
+   */
+  time: Schemas.time.nullish(),
   amountCents: Schemas.amountCents,
   source: Schemas.moneySource,
   accountId: Schemas.accountId,
@@ -65,7 +71,17 @@ const columns = {
   needsConfirmation: expenseEntries.needsConfirmation,
   startedAt: expenseEntries.startedAt,
   completedAt: expenseEntries.completedAt,
+  hasTime: expenseEntries.hasTime,
 };
+
+/**
+ * The moments an entry given by hand gets: one moment, `date` at `time`
+ * (noon without one), for both when it started and when it was completed.
+ */
+function handMoments(date: string, time: string | null) {
+  const moment = momentOf(date, time);
+  return { startedAt: moment, completedAt: moment, hasTime: time !== null };
+}
 
 const NOT_FOUND = "errors.recordNotFound";
 
@@ -210,7 +226,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
         editor,
         validate("json", entrySchema),
         async (c) => {
-          const { userId, place, allowDuplicate, ...body } =
+          const { userId, place, allowDuplicate, time, ...body } =
             c.req.valid("json");
           const user = c.var.user;
           const { currency, category } = await assertValid(user, body);
@@ -234,6 +250,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
             .insert(expenseEntries)
             .values({
               ...body,
+              ...handMoments(body.date, time ?? null),
               currency,
               kind: category.kind,
               placeId,
@@ -253,6 +270,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
             userId,
             place,
             allowDuplicate: _,
+            time,
             ...body
           } = c.req.valid("json");
           const user = c.var.user;
@@ -265,11 +283,20 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
           // Keeps the user unless the admin picked another one.
           const owner = await chosenUserId(db, user, userId);
           const placeId = await resolvePlace(user, place, category);
+          // The form shows an entry's day and (when exact) the time it was
+          // completed. Unless those changed, the entry keeps its moments, so
+          // an imported entry keeps both of its own.
+          const shownTime = existing.hasTime
+            ? existing.completedAt.slice(11, 16)
+            : null;
+          const moved =
+            body.date !== existing.date || (time ?? null) !== shownTime;
           // Saving an entry confirms its amount.
           const [updated] = await db
             .update(expenseEntries)
             .set({
               ...body,
+              ...(moved && handMoments(body.date, time ?? null)),
               currency,
               kind: category.kind,
               placeId,

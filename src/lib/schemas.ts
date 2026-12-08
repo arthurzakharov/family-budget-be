@@ -27,6 +27,11 @@ export const name = z
 export const date = (error = "errors.date"): z.ZodISODate =>
   z.iso.date({ error });
 
+/** A time of day to the minute, `HH:MM` (24 hours). */
+export const time = z
+  .string({ error: "errors.time" })
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, { error: "errors.time" });
+
 export const groupId = z.uuid({ error: "errors.group" });
 
 /** Whom the admin adds or moves a record to; ignored for everyone else. */

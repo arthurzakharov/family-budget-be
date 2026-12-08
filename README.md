@@ -94,7 +94,7 @@ Postgres, accessed with [Drizzle ORM](https://orm.drizzle.team) through Bun's bu
 | `GET /crypto/coins`, `PUT /crypto/coins`                   | user / admin      | Coins the workspace trades                                                                                           |
 | `GET/POST /crypto/transactions`, `PUT/DELETE …/:id`        | user / non-viewer | Buys and sells of the user's groups                                                                                  |
 | `GET/POST /expenses/categories`, `PUT …/:id`               | user / admin      | Built-in and custom categories; the admin creates, hides and shows them                                              |
-| `GET/POST /expenses/entries`, `PUT/DELETE …/:id`           | user / non-viewer | Expenses and income of the user's groups; a POST like an existing entry needs `allowDuplicate`                       |
+| `GET/POST /expenses/entries`, `PUT/DELETE …/:id`           | user / non-viewer | Expenses and income of the user's groups; a POST like an existing entry needs `allowDuplicate`; an optional `time`   |
 | `GET/POST /expenses/places`, `PUT/DELETE …/:id`            | user / admin      | Places money is spent at or comes from, and the category each suggests per kind                                      |
 | `POST /expenses/imports/preview`, `POST /expenses/imports` | non-viewer        | Bank statements (CSV; Revolut so far): what one holds (incl. rows that look already there), then its rows as entries |
 

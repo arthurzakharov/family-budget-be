@@ -201,8 +201,10 @@ describe("expense entries", () => {
       placeId: null,
       plannedPaymentId: null,
       needsConfirmation: false,
-      startedAt: null,
-      completedAt: null,
+      // No time given: noon of the day, for both moments.
+      startedAt: "2026-01-01 12:00:00",
+      completedAt: "2026-01-01 12:00:00",
+      hasTime: false,
     });
     expect(await ws.viewer.json("GET", "/expenses/entries")).toEqual([mine]);
     expect(
@@ -229,6 +231,9 @@ describe("expense entries", () => {
       [{ amountCents: 0 }, "errors.amount"],
       [{ note: "x".repeat(201) }, "errors.note"],
       [{ groupId: ws.g2.id }, "errors.group"],
+      [{ time: "24:00" }, "errors.time"],
+      [{ time: "9:30" }, "errors.time"],
+      [{ time: "09:30:15" }, "errors.time"],
     ];
     for (const [over, code] of cases) {
       const res = await ws.contributor.request(
@@ -270,6 +275,44 @@ describe("expense entries", () => {
     expect(moved).toMatchObject({
       categoryId: "groceries",
       userId: ws.users.contributor.id,
+    });
+  });
+
+  test("an entry's time is exact when given, and kept unless its day or time change", async () => {
+    const ws = await setupWorkspace(db);
+    const created = await ws.contributor.json<ExpenseEntry>(
+      "POST",
+      "/expenses/entries",
+      entry(ws, ws.g1.id, { time: "09:30" }),
+      201,
+    );
+    expect(created).toMatchObject({
+      startedAt: "2026-01-01 09:30:00",
+      completedAt: "2026-01-01 09:30:00",
+      hasTime: true,
+    });
+
+    const put = (over: object) =>
+      ws.contributor.json<ExpenseEntry>(
+        "PUT",
+        `/expenses/entries/${created.id}`,
+        entry(ws, ws.g1.id, over),
+      );
+    // Same day and time: the moments stay.
+    expect(await put({ time: "09:30", amountCents: 5 })).toMatchObject({
+      startedAt: "2026-01-01 09:30:00",
+      hasTime: true,
+    });
+    expect(await put({ time: "18:05" })).toMatchObject({
+      startedAt: "2026-01-01 18:05:00",
+      completedAt: "2026-01-01 18:05:00",
+      hasTime: true,
+    });
+    // Without a time: noon, not exact.
+    expect(await put({ date: "2026-01-02", time: null })).toMatchObject({
+      startedAt: "2026-01-02 12:00:00",
+      completedAt: "2026-01-02 12:00:00",
+      hasTime: false,
     });
   });
 

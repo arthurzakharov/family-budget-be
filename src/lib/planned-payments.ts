@@ -2,7 +2,7 @@ import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { expenseEntries, plannedPayments } from "@/db/schema";
 import { workspaceCategories } from "@/lib/categories";
-import { nextDay } from "@/lib/dates";
+import { momentOf, nextDay } from "@/lib/dates";
 import { occurrencesBetween } from "@/lib/schedule";
 
 /**
@@ -67,6 +67,9 @@ export async function makeDueEntries(
             note: payment.note,
             plannedPaymentId: payment.id,
             needsConfirmation: !payment.fixedAmount,
+            // Due on a day, not at a time.
+            startedAt: momentOf(date, null),
+            completedAt: momentOf(date, null),
           })),
         )
         .onConflictDoNothing();

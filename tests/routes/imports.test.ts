@@ -141,6 +141,7 @@ describe("statement imports", () => {
         needsConfirmation: false,
         startedAt: "2026-11-01 10:00:00",
         completedAt: "2026-11-02 09:00:00",
+        hasTime: true,
       },
       expect.objectContaining({
         id: "id",

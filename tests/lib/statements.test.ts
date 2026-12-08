@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readStatement } from "@/lib/statements";
+import { readStatement, rowMoments } from "@/lib/statements";
 
 const HEADER =
   "Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance";
@@ -92,5 +92,45 @@ describe("readStatement", () => {
       skipped: 0,
     });
     expect(readStatement("").format).toBeNull();
+  });
+});
+
+describe("rowMoments", () => {
+  test("keeps the row's moments, and marks them exact", () => {
+    expect(
+      rowMoments({
+        date: "2026-11-03",
+        startedAt: "2026-11-02 21:15:00",
+        completedAt: "2026-11-03 08:00:00",
+      }),
+    ).toEqual({
+      startedAt: "2026-11-02 21:15:00",
+      completedAt: "2026-11-03 08:00:00",
+      hasTime: true,
+    });
+  });
+
+  test("takes a missing moment from the other one", () => {
+    expect(
+      rowMoments({
+        date: "2026-11-02",
+        startedAt: "2026-11-02 21:15:00",
+        completedAt: null,
+      }),
+    ).toEqual({
+      startedAt: "2026-11-02 21:15:00",
+      completedAt: "2026-11-02 21:15:00",
+      hasTime: true,
+    });
+  });
+
+  test("without moments, both are noon of the day and not exact", () => {
+    expect(
+      rowMoments({ date: "2026-11-02", startedAt: null, completedAt: null }),
+    ).toEqual({
+      startedAt: "2026-11-02 12:00:00",
+      completedAt: "2026-11-02 12:00:00",
+      hasTime: false,
+    });
   });
 });

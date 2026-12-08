@@ -3,6 +3,7 @@
  * identify it and turns one of its rows into an entry, or skips the row.
  */
 import { CURRENCIES } from "@/lib/currencies";
+import { momentOf } from "@/lib/dates";
 import { parseCsv } from "@/lib/csv";
 import type {
   CategoryKind,
@@ -31,6 +32,23 @@ export type StatementRow = {
   /** A fingerprint of the row (see `expenseEntries.importKey`). */
   key: string;
 };
+
+/**
+ * The moments an entry from a statement row gets. A moment the row lacks is
+ * taken from the other one; without either, both are noon of its day and the
+ * entry has no exact time.
+ */
+export function rowMoments(
+  row: Pick<StatementRow, "date" | "startedAt" | "completedAt">,
+): { startedAt: string; completedAt: string; hasTime: boolean } {
+  const known = row.completedAt ?? row.startedAt;
+  const fallback = known ?? momentOf(row.date, null);
+  return {
+    startedAt: row.startedAt ?? fallback,
+    completedAt: row.completedAt ?? fallback,
+    hasTime: known !== null,
+  };
+}
 
 /** A row's fields, keyed by column name. */
 type RawRow = Record<string, string>;

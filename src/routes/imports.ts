@@ -11,6 +11,7 @@ import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
 import {
   readStatement,
+  rowMoments,
   type Statement,
   type StatementRow,
 } from "@/lib/statements";
@@ -349,8 +350,7 @@ export function createImportRoutes(db: Db) {
                     accountId: account.id,
                     placeId: placeIds.get(r.place.toLowerCase())!,
                     importKey: r.key,
-                    startedAt: r.startedAt,
-                    completedAt: r.completedAt,
+                    ...rowMoments(r),
                   })),
                 )
                 .onConflictDoNothing()

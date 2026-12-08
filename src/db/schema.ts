@@ -419,9 +419,16 @@ export const expenseEntries = pgTable(
     needsConfirmation: boolean().notNull().default(false),
     /** A fingerprint of the statement row an imported entry came from; `null` for others. */
     importKey: varchar({ length: 64 }),
-    /** When the bank says the payment started and was completed (the bank's local time); `null` when not imported or not said. */
-    startedAt: timestamp({ mode: "string" }),
-    completedAt: timestamp({ mode: "string" }),
+    /**
+     * When the payment started and when it was completed (local time; a bank
+     * may take the money later). Entries added by hand and made by planned
+     * payments have one moment for both; without an exact time it is noon of
+     * `date` and `hasTime` is false.
+     */
+    startedAt: timestamp({ mode: "string" }).notNull(),
+    completedAt: timestamp({ mode: "string" }).notNull(),
+    /** Whether `startedAt` and `completedAt` have exact times (given by hand or by the statement). */
+    hasTime: boolean().notNull().default(false),
   },
   (table) => [
     check(

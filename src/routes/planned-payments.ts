@@ -96,6 +96,7 @@ const entryColumns = {
   needsConfirmation: expenseEntries.needsConfirmation,
   startedAt: expenseEntries.startedAt,
   completedAt: expenseEntries.completedAt,
+  hasTime: expenseEntries.hasTime,
 };
 
 const NOT_FOUND = "errors.plannedPaymentNotFound";

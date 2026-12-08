@@ -402,12 +402,16 @@ export type ExpenseEntry = GroupRecord & {
   /** Made from a planned payment without a fixed amount, and nobody has confirmed the amount yet. */
   needsConfirmation: boolean;
   /**
-   * When an imported payment started and was completed, `YYYY-MM-DD HH:MM:SS`
-   * in the bank's local time; `null` for entries added by hand or when the
-   * statement does not say.
+   * When the payment started and when it was completed, `YYYY-MM-DD HH:MM:SS`
+   * in local time (a bank may take the money later than it was spent).
+   * Entries added by hand or made by planned payments have the same moment
+   * for both. Without an exact time (`hasTime` false) the moments are noon
+   * of `date`, and only their day means anything.
    */
-  startedAt: string | null;
-  completedAt: string | null;
+  startedAt: string;
+  completedAt: string;
+  /** Whether `startedAt` and `completedAt` have exact times: given by hand, or by the bank statement. */
+  hasTime: boolean;
 };
 
 /** How often a planned payment repeats, in months. */
