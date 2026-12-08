@@ -247,7 +247,8 @@ export function createAccountRoutes(db: Db) {
         const { userId, ...body } = c.req.valid("json");
         const user = c.var.user;
         const currency = await assertValidTransfer(user, body);
-        const owner = (await chosenUserId(db, user, userId)) ?? user.id;
+        const owner =
+          (await chosenUserId(db, user, userId, body.groupId)) ?? user.id;
         const [created] = await db
           .insert(transfers)
           .values({
@@ -270,7 +271,7 @@ export function createAccountRoutes(db: Db) {
         const existing = await findTransfer(user, c.req.param("id"));
         const currency = await assertValidTransfer(user, body);
         // Keeps the user unless the admin picked another one.
-        const owner = await chosenUserId(db, user, userId);
+        const owner = await chosenUserId(db, user, userId, body.groupId);
         const [updated] = await db
           .update(transfers)
           .set({ ...body, currency, ...(owner && { userId: owner }) })

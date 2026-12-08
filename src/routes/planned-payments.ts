@@ -214,7 +214,8 @@ export function createPlannedPaymentRoutes({
           const { userId, ...body } = c.req.valid("json");
           const user = c.var.user;
           const currency = await assertValid(user, body);
-          const owner = (await chosenUserId(db, user, userId)) ?? user.id;
+          const owner =
+            (await chosenUserId(db, user, userId, body.groupId)) ?? user.id;
           const [created] = await db
             .insert(plannedPayments)
             .values({
@@ -240,7 +241,7 @@ export function createPlannedPaymentRoutes({
           const existing = await findPayment(user, c.req.param("id"));
           const currency = await assertValid(user, body, existing);
           // Keeps the user unless the admin picked another one.
-          const owner = await chosenUserId(db, user, userId);
+          const owner = await chosenUserId(db, user, userId, body.groupId);
           const [updated] = await db
             .update(plannedPayments)
             .set({ ...body, currency, ...(owner && { userId: owner }) })

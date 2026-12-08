@@ -244,7 +244,8 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
               throw new ApiError(409, "errors.duplicateEntry");
             }
           }
-          const owner = (await chosenUserId(db, user, userId)) ?? user.id;
+          const owner =
+            (await chosenUserId(db, user, userId, body.groupId)) ?? user.id;
           const placeId = await resolvePlace(user, place, category);
           const [created] = await db
             .insert(expenseEntries)
@@ -281,7 +282,7 @@ export function createExpenseRoutes({ db, today }: ExpenseRoutesParams) {
             existing,
           );
           // Keeps the user unless the admin picked another one.
-          const owner = await chosenUserId(db, user, userId);
+          const owner = await chosenUserId(db, user, userId, body.groupId);
           const placeId = await resolvePlace(user, place, category);
           // The form shows an entry's day and (when exact) the time it was
           // completed. Unless those changed, the entry keeps its moments, so

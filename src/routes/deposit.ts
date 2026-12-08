@@ -151,7 +151,8 @@ export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
           const user = c.var.user;
           await assertUsableGroup(db, user, body.groupId);
           const currency = await depositCurrency(user.workspaceId);
-          const owner = (await chosenUserId(db, user, userId)) ?? user.id;
+          const owner =
+            (await chosenUserId(db, user, userId, body.groupId)) ?? user.id;
           const [created] = await db
             .insert(depositTransactions)
             .values({
@@ -174,7 +175,7 @@ export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
           const id = await findTransaction(user, c.req.param("id"));
           await assertUsableGroup(db, user, body.groupId);
           // Keeps the user unless the admin picked another one.
-          const owner = await chosenUserId(db, user, userId);
+          const owner = await chosenUserId(db, user, userId, body.groupId);
           const [updated] = await db
             .update(depositTransactions)
             .set({ ...body, ...(owner && { userId: owner }) })
@@ -209,7 +210,7 @@ export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
           const { userId, ...body } = c.req.valid("json");
           const user = c.var.user;
           await assertNoOverlap(user.workspaceId, body);
-          const owner = (await chosenUserId(db, user, userId)) ?? user.id;
+          const owner = (await chosenUserId(db, user, userId, null)) ?? user.id;
           const [created] = await db
             .insert(depositRates)
             .values({ ...body, workspaceId: user.workspaceId, userId: owner })
@@ -237,7 +238,7 @@ export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
           if (!existing) throw new ApiError(404, RATE_NOT_FOUND);
           // The period being edited may overlap its own old dates.
           await assertNoOverlap(user.workspaceId, body, id);
-          const owner = await chosenUserId(db, user, userId);
+          const owner = await chosenUserId(db, user, userId, null);
           const [updated] = await db
             .update(depositRates)
             .set({ ...body, ...(owner && { userId: owner }) })

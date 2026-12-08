@@ -124,6 +124,19 @@ describe("deposit transactions", () => {
       groupId: ws.g1.id,
       amountCents: 5,
     });
+    // A user only gets records of their own groups, both when added and when moved.
+    for (const [method, url] of [
+      ["POST", "/deposit/transactions"],
+      ["PUT", `/deposit/transactions/${created.id}`],
+    ] as const) {
+      const res = await ws.admin.request(
+        method,
+        url,
+        tx(ws.g2.id, { userId: ws.users.contributor.id }),
+      );
+      expect(res.status).toBe(400);
+      expect(await codeOf(res)).toBe("errors.userGroup");
+    }
   });
 
   test("editing keeps the user, deleting removes the transaction", async () => {

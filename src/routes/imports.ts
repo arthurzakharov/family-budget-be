@@ -357,7 +357,8 @@ export function createImportRoutes(db: Db) {
           );
         }
         await assertUsableGroup(db, user, groupId);
-        const owner = (await chosenUserId(db, user, userId)) ?? user.id;
+        const owner =
+          (await chosenUserId(db, user, userId, groupId)) ?? user.id;
 
         // New rows, without the suspects the user did not keep.
         const { fresh, suspects } = await plan(user, routed, account);

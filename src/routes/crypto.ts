@@ -262,7 +262,8 @@ export function createCryptoRoutes({ db, prices, now }: CryptoRoutesParams) {
         await assertValid(user, body);
         // Prices and fees are in the default currency; edits keep the transaction's.
         const currency = await defaultCurrency(db, user.workspaceId);
-        const owner = (await chosenUserId(db, user, userId)) ?? user.id;
+        const owner =
+          (await chosenUserId(db, user, userId, body.groupId)) ?? user.id;
         const [created] = await db
           .insert(cryptoTransactions)
           .values({
@@ -285,7 +286,7 @@ export function createCryptoRoutes({ db, prices, now }: CryptoRoutesParams) {
         const existing = await findTransaction(user, c.req.param("id"));
         await assertValid(user, body, existing.coin);
         // Keeps the user unless the admin picked another one.
-        const owner = await chosenUserId(db, user, userId);
+        const owner = await chosenUserId(db, user, userId, body.groupId);
         const [updated] = await db
           .update(cryptoTransactions)
           .set({ ...body, ...(owner && { userId: owner }) })

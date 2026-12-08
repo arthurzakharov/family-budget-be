@@ -260,6 +260,11 @@ describe("statement imports", () => {
 
     const cases: [Record<string, string | File | undefined>, string][] = [
       [{ ...ok, userId: undefined }, "errors.user"],
+      // Vera is not in g2: her records there would be hidden from her.
+      [
+        { ...ok, userId: ws.users.contributor.id, groupId: ws.g2.id },
+        "errors.userGroup",
+      ],
       [{ ...ok, file: new File(["Date\n1"], "x.csv") }, "errors.importFormat"],
       [{ ...ok, accountId: usd.id }, "errors.importCurrency"],
       [{ ...ok, accountId: crypto.randomUUID() }, "errors.account"],
