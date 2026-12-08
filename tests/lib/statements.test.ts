@@ -33,6 +33,7 @@ describe("readStatement", () => {
         currency: "EUR",
         place: "Rewe",
         transfer: false,
+        counterpartIban: null,
         startedAt: "2026-11-01 10:00:00",
         completedAt: "2026-11-02 09:00:00",
       },
@@ -44,6 +45,7 @@ describe("readStatement", () => {
         currency: "EUR",
         place: "Salary",
         transfer: true,
+        counterpartIban: null,
         startedAt: "2026-11-03 10:00:00",
         completedAt: "2026-11-03 10:00:01",
       },
@@ -55,6 +57,7 @@ describe("readStatement", () => {
         currency: "EUR",
         place: "Lidl",
         transfer: false,
+        counterpartIban: null,
         // Seconds default to 0; no completion time.
         startedAt: "2026-11-04 10:00:00",
         completedAt: null,
@@ -67,6 +70,7 @@ describe("readStatement", () => {
         currency: "EUR",
         place: "",
         transfer: false,
+        counterpartIban: null,
         startedAt: "2026-11-05 10:00:00",
         completedAt: null,
       },
@@ -82,6 +86,150 @@ describe("readStatement", () => {
 
     expect(twice.rows[0]!.key).toBe(once.rows[0]!.key);
     expect(twice.rows[1]!.key).not.toBe(twice.rows[0]!.key);
+  });
+
+  test("reads Sparkasse: booked rows, German numbers, the payee's IBAN", () => {
+    const columns = [
+      "Auftragskonto",
+      "Buchungstag",
+      "Valutadatum",
+      "Buchungstext",
+      "Verwendungszweck",
+      "Beguenstigter/Zahlungspflichtiger",
+      "Kontonummer/IBAN",
+      "BIC (SWIFT-Code)",
+      "Betrag",
+      "Waehrung",
+      "Info",
+    ];
+    const row = (...fields: string[]) => fields.map((f) => `"${f}"`).join(";");
+    const own = "DE13850503001229568669";
+    const statement = readStatement(
+      [
+        row(...columns),
+        // Sent on a Saturday, booked on Monday: the day it was sent counts.
+        row(
+          own,
+          "07.12.26",
+          "05.12.26",
+          "ECHTZEIT-UEBERWEISUNG",
+          "OBA DATUM 05.12.2026, 19.02 UHR ",
+          "Artur  Zakharov",
+          "DE08 1001 0178 2900 4048 90",
+          "REVODEB2XXX",
+          "-1.100,00",
+          "EUR",
+          "Umsatz gebucht",
+        ),
+        row(
+          own,
+          "26.11.26",
+          "26.11.26",
+          "LOHN  GEHALT",
+          "Lohn 11/2026 ",
+          "Employer GmbH",
+          "DE55251523750045286929",
+          "NOLADE21WAL",
+          "4654,88",
+          "EUR",
+          "Umsatz gebucht",
+        ),
+        // Fees name no payee: the booking text is the place.
+        row(
+          own,
+          "30.11.26",
+          "01.12.26",
+          "ENTGELTABSCHLUSS",
+          "Entgeltabrechnung ",
+          "",
+          "",
+          "85050300",
+          "-3,9",
+          "EUR",
+          "Umsatz gebucht",
+        ),
+        row(
+          own,
+          "07.12.26",
+          "09.12.26",
+          "FOLGELASTSCHRIFT",
+          "Re.Nr. 1 ",
+          "Kita",
+          "DE52850503000221180702",
+          "OSDDDE81XXX",
+          "-22,50",
+          "EUR",
+          "Umsatz vorgemerkt",
+        ),
+        row(
+          own,
+          "01.12.26",
+          "30.11.26",
+          "ABSCHLUSS",
+          "Pflichtinformation ",
+          "",
+          "",
+          "",
+          "0,00",
+          "EUR",
+          "Umsatz gebucht",
+        ),
+        row(
+          own,
+          "01.12.26",
+          "01.12.26",
+          "X",
+          "",
+          "Bad",
+          "",
+          "",
+          "1,2,3",
+          "EUR",
+          "Umsatz gebucht",
+        ),
+      ].join("\r\n"),
+    );
+
+    expect(statement.format).toBe("sparkasse");
+    expect(statement.skipped).toBe(3);
+    expect(statement.rows.map((r) => ({ ...r, key: "k" }))).toEqual([
+      {
+        date: "2026-12-05",
+        key: "k",
+        kind: "expense",
+        amountCents: 110000,
+        currency: "EUR",
+        place: "Artur Zakharov",
+        transfer: false,
+        counterpartIban: "DE08100101782900404890",
+        startedAt: "2026-12-05 19:02:00",
+        completedAt: null,
+      },
+      {
+        date: "2026-11-26",
+        key: "k",
+        kind: "income",
+        amountCents: 465488,
+        currency: "EUR",
+        place: "Employer GmbH",
+        transfer: false,
+        counterpartIban: "DE55251523750045286929",
+        startedAt: null,
+        completedAt: null,
+      },
+      {
+        date: "2026-11-30",
+        key: "k",
+        kind: "expense",
+        amountCents: 390,
+        currency: "EUR",
+        place: "ENTGELTABSCHLUSS",
+        transfer: false,
+        counterpartIban: null,
+        startedAt: null,
+        completedAt: null,
+      },
+    ]);
   });
 
   test("an unknown layout has no format and no rows", () => {

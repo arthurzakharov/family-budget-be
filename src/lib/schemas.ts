@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 import { CURRENCIES } from "@/lib/currencies";
+import { toIban } from "@/lib/iban";
 
 export const MIN_PASSWORD_LENGTH = 6;
 
@@ -11,6 +12,21 @@ export const email = z
   .email({ error: "errors.email" })
   .max(254, { error: "errors.email" })
   .transform((value) => value.toLowerCase());
+
+/**
+ * An account's IBAN, spaces and case not mattering; `null` or `""` for none.
+ * Becomes the electronic form (see `toIban`).
+ */
+export const iban = z
+  .string({ error: "errors.iban" })
+  .nullable()
+  .transform((value, ctx) => {
+    if (value === null || value.trim() === "") return null;
+    const valid = toIban(value);
+    if (valid === null)
+      ctx.addIssue({ code: "custom", message: "errors.iban" });
+    return valid;
+  });
 
 export const password = z
   .string({ error: "errors.password" })

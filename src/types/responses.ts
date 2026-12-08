@@ -269,7 +269,7 @@ export type Place = {
 };
 
 /** A bank statement layout the backend can read, e.g. Revolut's CSV export. */
-export type ImportFormat = "revolut";
+export type ImportFormat = "revolut" | "sparkasse";
 
 /** What a statement holds, before it is imported. */
 export type ImportPreview = {
@@ -279,8 +279,14 @@ export type ImportPreview = {
   columns: string[];
   /** Rows that become entries or transfers. */
   rows: number;
-  /** Of `rows`, those that become transfers (e.g. top-ups from another account of the household). */
+  /**
+   * Of `rows`, those that become transfers: rows to or from the IBAN of one
+   * of the workspace's accounts, and top-ups from another account of the
+   * household.
+   */
   transfers: number;
+  /** Whether there are top-ups, whose account (`transferAccountId`) the import needs. */
+  topUps: boolean;
   /** Rows that never become entries (e.g. not completed, or zero). */
   skipped: number;
   /** Of `rows`, those imported before, when an account was given; they are left out. */
@@ -354,6 +360,8 @@ export type Account = {
   name: string;
   /** Set when the account is made; never changes. */
   currency: CurrencyCode;
+  /** Its IBAN (no spaces, upper case); `null` when not given. Statement rows to or from it become transfers. */
+  iban: string | null;
   /** Whether any entry, planned payment or transfer uses it; then it cannot be deleted. */
   inUse: boolean;
 };

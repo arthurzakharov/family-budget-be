@@ -4,7 +4,8 @@
  */
 import { CURRENCIES } from "@/lib/currencies";
 import { momentOf } from "@/lib/dates";
-import { parseCsv } from "@/lib/csv";
+import { csvDelimiter, parseCsv } from "@/lib/csv";
+import { toIban } from "@/lib/iban";
 import type {
   CategoryKind,
   CurrencyCode,
@@ -26,6 +27,12 @@ export type StatementRow = {
    * another bank), which becomes a transfer instead of income or an expense.
    */
   transfer: boolean;
+  /**
+   * The IBAN of the other side of the payment; `null` when the row does not
+   * say. A row to or from one of the workspace's accounts becomes a transfer
+   * with it.
+   */
+  counterpartIban: string | null;
   /** When the payment started and was completed, `YYYY-MM-DD HH:MM:SS`; `null` when the row does not say. */
   startedAt: string | null;
   completedAt: string | null;
@@ -121,13 +128,81 @@ const revolut: Format = {
       currency,
       place: (row.Description ?? "").trim().slice(0, 100),
       transfer: row.Type === "Topup",
+      counterpartIban: null,
       startedAt: toMoment(row["Started Date"]),
       completedAt: toMoment(row["Completed Date"]),
     };
   },
 };
 
-const FORMATS: Format[] = [revolut];
+/** `-1.292,61` (German style) in whole cents; `null` when it is not a number. */
+function germanCents(text: string | undefined): number | null {
+  const plain = (text ?? "").trim();
+  if (!/^[-+]?\d{1,3}(\.?\d{3})*(,\d{1,2})?$/.test(plain)) return null;
+  return toCents(plain.replaceAll(".", "").replace(",", "."));
+}
+
+/** `07.12.26` (or `07.12.2026`) as `2026-12-07`; `null` when it is not a day. */
+function germanDay(text: string | undefined): string | null {
+  const match = /^(\d{2})\.(\d{2})\.(\d{2}|\d{4})$/.exec((text ?? "").trim());
+  if (!match) return null;
+  const [, day, month, year] = match;
+  return `${year!.length === 2 ? `20${year}` : year}-${month}-${day}`;
+}
+
+/** When a transfer was sent, as its purpose says: `DATUM 05.12.2026, 19.02 UHR`. */
+const SENT_AT = /DATUM (\d{2})\.(\d{2})\.(\d{4}), (\d{2})\.(\d{2}) UHR/;
+
+/**
+ * Sparkasse's account statement (CSV-CAMT export, `;`-separated, German
+ * numbers and dates). Only booked rows count ("Umsatz gebucht"; noted ones
+ * may still change). The payee becomes the entry's place, or the booking
+ * text when there is none (fees, cash deposits). A transfer's purpose says
+ * when it was sent: that moment and its day are the entry's; other rows take
+ * their booking day. Rows to or from one of the household's accounts are
+ * told by their IBAN.
+ */
+const sparkasse: Format = {
+  id: "sparkasse",
+  columns: [
+    "Auftragskonto",
+    "Buchungstag",
+    "Buchungstext",
+    "Verwendungszweck",
+    "Beguenstigter/Zahlungspflichtiger",
+    "Kontonummer/IBAN",
+    "Betrag",
+    "Waehrung",
+    "Info",
+  ],
+  read(row) {
+    if ((row.Info ?? "").trim() !== "Umsatz gebucht") return null;
+    const amount = germanCents(row.Betrag);
+    const currency = (row.Waehrung ?? "").trim().toUpperCase();
+    if (amount === null || amount === 0 || !isCurrency(currency)) return null;
+    const sent = SENT_AT.exec(row.Verwendungszweck ?? "");
+    const date = sent
+      ? `${sent[3]}-${sent[2]}-${sent[1]}`
+      : germanDay(row.Buchungstag);
+    if (!date) return null;
+    const place =
+      (row["Beguenstigter/Zahlungspflichtiger"] ?? "").trim() ||
+      (row.Buchungstext ?? "").trim();
+    return {
+      date,
+      kind: amount < 0 ? "expense" : "income",
+      amountCents: Math.abs(amount),
+      currency,
+      place: place.replace(/\s+/g, " ").slice(0, 100),
+      transfer: false,
+      counterpartIban: toIban(row["Kontonummer/IBAN"]),
+      startedAt: sent ? `${date} ${sent[4]}:${sent[5]}:00` : null,
+      completedAt: null,
+    };
+  },
+};
+
+const FORMATS: Format[] = [revolut, sparkasse];
 
 /** What a statement holds. */
 export type Statement = {
@@ -141,7 +216,7 @@ export type Statement = {
 
 /** Reads a CSV statement: finds its format by its columns, then its rows. */
 export function readStatement(text: string): Statement {
-  const [header = [], ...lines] = parseCsv(text);
+  const [header = [], ...lines] = parseCsv(text, csvDelimiter(text));
   const columns = header.map((c) => c.trim());
   const format = FORMATS.find((f) =>
     f.columns.every((c) => columns.includes(c)),

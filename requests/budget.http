@@ -1,5 +1,6 @@
 # Log in first (auth.http). Money is in euro cents.
 @groupId = 00000000-0000-0000-0000-000000000000
+@accountId = 00000000-0000-0000-0000-000000000000
 
 ### Deposit transactions
 GET {{host}}/deposit/transactions
@@ -49,3 +50,44 @@ Origin: {{origin}}
 Content-Type: application/json
 
 { "groupId": "{{groupId}}", "categoryId": "groceries", "date": "2026-01-01", "amountCents": 4250, "note": "Weekly shop" }
+
+### Accounts (bank and cash)
+GET {{host}}/expenses/accounts
+
+# IBANs below are placeholders (valid check digits, zero bank code): replace them with the real ones.
+# Statement rows to or from an account's IBAN are imported as transfers with that account.
+
+### Add a bank account with its IBAN (admin; spaces and case do not matter)
+POST {{host}}/expenses/accounts
+Origin: {{origin}}
+Content-Type: application/json
+
+{ "name": "Sparkasse", "kind": "bank", "currency": "EUR", "iban": "DE09 0000 0000 0000 0000 01" }
+
+### Add a bank account with its IBAN (admin)
+POST {{host}}/expenses/accounts
+Origin: {{origin}}
+Content-Type: application/json
+
+{ "name": "Revolut", "kind": "bank", "currency": "EUR", "iban": "DE79 0000 0000 0000 0000 02" }
+
+### Add a bank account with its IBAN (admin)
+POST {{host}}/expenses/accounts
+Origin: {{origin}}
+Content-Type: application/json
+
+{ "name": "Trade Republic", "kind": "bank", "currency": "EUR", "iban": "DE52 0000 0000 0000 0000 03" }
+
+### Rename and set the real IBAN (admin; leave "iban" out to keep it)
+PUT {{host}}/expenses/accounts/{{accountId}}
+Origin: {{origin}}
+Content-Type: application/json
+
+{ "name": "Sparkasse", "iban": "DE09 0000 0000 0000 0000 01" }
+
+### Remove the IBAN (admin; null or "")
+PUT {{host}}/expenses/accounts/{{accountId}}
+Origin: {{origin}}
+Content-Type: application/json
+
+{ "name": "Sparkasse", "iban": null }

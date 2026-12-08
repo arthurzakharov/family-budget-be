@@ -1,10 +1,32 @@
 /**
- * Splits CSV text into rows of fields (RFC 4180): fields are separated by
- * commas, rows by LF or CRLF; a field in double quotes may hold commas, line
- * breaks and doubled quotes (`""`). A leading byte order mark is dropped, and
- * so are empty lines.
+ * The text of a file: UTF-8, or Windows-1252 (a superset of ISO-8859-1, which
+ * German banks export) when the bytes are not valid UTF-8.
  */
-export function parseCsv(text: string): string[][] {
+export function decodeText(bytes: ArrayBuffer | Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
+  }
+}
+
+/**
+ * The field separator of CSV text: `;` (as German banks use) when its first
+ * line has more semicolons than commas, else `,`.
+ */
+export function csvDelimiter(text: string): "," | ";" {
+  const first = text.split("\n", 1)[0] ?? "";
+  const count = (char: string) => first.split(char).length - 1;
+  return count(";") > count(",") ? ";" : ",";
+}
+
+/**
+ * Splits CSV text into rows of fields (RFC 4180): fields are separated by
+ * `delimiter`, rows by LF or CRLF; a field in double quotes may hold
+ * delimiters, line breaks and doubled quotes (`""`). A leading byte order
+ * mark is dropped, and so are empty lines.
+ */
+export function parseCsv(text: string, delimiter = ","): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -30,7 +52,7 @@ export function parseCsv(text: string): string[][] {
         i++;
       } else quoted = false;
     } else if (char === '"') quoted = true;
-    else if (char === ",") endField();
+    else if (char === delimiter) endField();
     else if (char === "\n") endRow();
     else if (char !== "\r") field += char;
   }

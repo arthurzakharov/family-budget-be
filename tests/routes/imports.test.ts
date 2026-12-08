@@ -62,6 +62,7 @@ describe("statement imports", () => {
       columns: HEADER.split(","),
       rows: 3,
       transfers: 0,
+      topUps: false,
       skipped: 1,
       duplicates: 0,
       suspects: [],
@@ -364,7 +365,12 @@ describe("statement imports", () => {
       form({ file: statement(...rows), accountId: ws.cash.id }),
     );
 
-    expect(preview).toMatchObject({ rows: 3, transfers: 2, duplicates: 0 });
+    expect(preview).toMatchObject({
+      rows: 3,
+      transfers: 2,
+      topUps: true,
+      duplicates: 0,
+    });
     expect(result).toMatchObject({ added: 1, transfers: 2, duplicates: 0 });
     expect(again).toMatchObject({ added: 0, transfers: 0, duplicates: 3 });
     expect(previewAgain.duplicates).toBe(3);
@@ -632,5 +638,256 @@ describe("duplicates", () => {
       201,
     );
     expect(kept).toMatchObject({ transfers: 2, duplicates: 0 });
+  });
+
+  describe("Sparkasse statements", () => {
+    const COLUMNS = [
+      "Auftragskonto",
+      "Buchungstag",
+      "Valutadatum",
+      "Buchungstext",
+      "Verwendungszweck",
+      "Beguenstigter/Zahlungspflichtiger",
+      "Kontonummer/IBAN",
+      "BIC (SWIFT-Code)",
+      "Betrag",
+      "Waehrung",
+      "Info",
+    ];
+    const OWN = "DE13850503001229568669";
+    const REVOLUT = "DE08100101782900404890";
+    const TRADE_REPUBLIC = "DE17100123452416091811";
+    const line = (fields: string[]) => fields.map((f) => `"${f}"`).join(";");
+    const sparkasse = (...rows: string[][]) =>
+      new File(
+        [
+          // As Sparkasse sends it: Windows-1252, not UTF-8.
+          Uint8Array.from(
+            [COLUMNS, ...rows].map(line).join("\r\n"),
+            (c) => ({ ß: 0xdf, ü: 0xfc })[c] ?? c.charCodeAt(0),
+          ),
+        ],
+        "umsaetze.csv",
+      );
+    const ROWS = [
+      [
+        OWN,
+        "07.12.26",
+        "05.12.26",
+        "ECHTZEIT-UEBERWEISUNG",
+        "OBA1 DATUM 05.12.2026, 19.02 UHR ",
+        "Artur Zakharov",
+        REVOLUT,
+        "REVODEB2XXX",
+        "-100,00",
+        "EUR",
+        "Umsatz gebucht",
+      ],
+      [
+        OWN,
+        "01.12.26",
+        "01.12.26",
+        "ECHTZEIT-UEBERWEISUNG",
+        "top-up 1108 DATUM 01.12.2026, 14.14 UHR ",
+        "Artur Zakharov",
+        TRADE_REPUBLIC,
+        "TRBKDEBBXXX",
+        "-200,00",
+        "EUR",
+        "Umsatz gebucht",
+      ],
+      [
+        OWN,
+        "01.12.26",
+        "01.12.26",
+        "ONLINE-UEBERWEISUNG",
+        "Am Weißiger Bach 147, TG + Küche ",
+        "Florian und Sabrina Semler",
+        "DE85613700240047700000",
+        "DEUTDEDB613",
+        "-105,00",
+        "EUR",
+        "Umsatz gebucht",
+      ],
+      [
+        OWN,
+        "26.11.26",
+        "26.11.26",
+        "LOHN  GEHALT",
+        "Lohn - Gehalt Abrechnung 11/2026 ",
+        "Employer GmbH",
+        "DE55251523750045286929",
+        "NOLADE21WAL",
+        "4654,88",
+        "EUR",
+        "Umsatz gebucht",
+      ],
+      [
+        OWN,
+        "07.12.26",
+        "09.12.26",
+        "FOLGELASTSCHRIFT",
+        "Re.Nr. 2026120125 ",
+        "Kita",
+        "DE52850503000221180702",
+        "OSDDDE81XXX",
+        "-22,50",
+        "EUR",
+        "Umsatz vorgemerkt",
+      ],
+    ];
+
+    test("rows to or from an account's IBAN become transfers with it", async () => {
+      const ws = await setupWorkspace(db);
+      const add = (name: string, iban: string | null) =>
+        ws.admin.json<Account>(
+          "POST",
+          "/expenses/accounts",
+          { name, kind: "bank", iban },
+          201,
+        );
+      const bank = await add("Sparkasse", OWN);
+      const revolut = await add("Revolut", REVOLUT);
+      const tradeRepublic = await add("Trade Republic", TRADE_REPUBLIC);
+      const fields = { accountId: bank.id, groupId: ws.g1.id };
+
+      const blind = await ws.contributor.json<ImportPreview>(
+        "POST",
+        "/expenses/imports/preview",
+        form({ file: sparkasse(...ROWS) }),
+      );
+      const result = await ws.contributor.json<ImportResult>(
+        "POST",
+        "/expenses/imports",
+        form({ file: sparkasse(...ROWS), ...fields }),
+        201,
+      );
+      const again = await ws.contributor.json<ImportResult>(
+        "POST",
+        "/expenses/imports",
+        form({ file: sparkasse(...ROWS), ...fields }),
+        201,
+      );
+
+      expect(blind).toMatchObject({
+        format: "sparkasse",
+        rows: 4,
+        transfers: 2,
+        topUps: false,
+        skipped: 1,
+        from: "2026-11-26",
+        till: "2026-12-05",
+      });
+      expect(result).toMatchObject({
+        format: "sparkasse",
+        added: 2,
+        transfers: 2,
+        duplicates: 0,
+        skipped: 1,
+      });
+      expect(again).toMatchObject({ added: 0, transfers: 0, duplicates: 4 });
+
+      const moves = await ws.contributor.json<Transfer[]>(
+        "GET",
+        "/expenses/transfers",
+      );
+      expect(
+        moves
+          .toSorted((a, b) => a.date.localeCompare(b.date))
+          .map((t) => [t.date, t.fromAccountId, t.toAccountId, t.amountCents]),
+      ).toEqual([
+        ["2026-12-01", bank.id, tradeRepublic.id, 20000],
+        ["2026-12-05", bank.id, revolut.id, 10000],
+      ]);
+      const entries = await ws.contributor.json<ExpenseEntry[]>(
+        "GET",
+        "/expenses/entries",
+      );
+      const places = await ws.contributor.json<Place[]>(
+        "GET",
+        "/expenses/places",
+      );
+      const placeName = (id: string | null) =>
+        places.find((p) => p.id === id)?.name;
+      expect(
+        entries
+          .toSorted((a, b) => a.date.localeCompare(b.date))
+          .map((e) => [e.date, e.kind, e.amountCents, placeName(e.placeId)]),
+      ).toEqual([
+        ["2026-11-26", "income", 465488, "Employer GmbH"],
+        ["2026-12-01", "expense", 10500, "Florian und Sabrina Semler"],
+      ]);
+    });
+
+    test("a transfer looks like the same top-up from the other statement", async () => {
+      const ws = await setupWorkspace(db);
+      const bank = await ws.admin.json<Account>(
+        "POST",
+        "/expenses/accounts",
+        { name: "Sparkasse", kind: "bank" },
+        201,
+      );
+      const revolut = await ws.admin.json<Account>(
+        "POST",
+        "/expenses/accounts",
+        { name: "Revolut", kind: "bank", iban: REVOLUT },
+        201,
+      );
+      // Revolut's statement first: the top-up comes from Sparkasse.
+      await ws.contributor.json<ImportResult>(
+        "POST",
+        "/expenses/imports",
+        form({
+          file: statement(
+            "Topup,Current,2026-12-05 19:02:00,2026-12-05 19:02:05,Top-up by *8669,100,0,EUR,COMPLETED,100",
+          ),
+          accountId: revolut.id,
+          transferAccountId: bank.id,
+          groupId: ws.g1.id,
+        }),
+        201,
+      );
+
+      const preview = await ws.contributor.json<ImportPreview>(
+        "POST",
+        "/expenses/imports/preview",
+        form({ file: sparkasse(ROWS[0]!), accountId: bank.id }),
+      );
+      expect(preview.suspects).toMatchObject([
+        { date: "2026-12-05", amountCents: 10000, transfer: true },
+      ]);
+    });
+
+    test("an account in another currency cannot be the other end", async () => {
+      const ws = await setupWorkspace(db);
+      await ws.admin.json("PUT", "/currencies", {
+        enabled: ["EUR", "USD"],
+        default: "EUR",
+      });
+      const bank = await ws.admin.json<Account>(
+        "POST",
+        "/expenses/accounts",
+        { name: "Sparkasse", kind: "bank" },
+        201,
+      );
+      await ws.admin.json(
+        "POST",
+        "/expenses/accounts",
+        { name: "Revolut USD", kind: "bank", currency: "USD", iban: REVOLUT },
+        201,
+      );
+
+      const res = await ws.contributor.request(
+        "POST",
+        "/expenses/imports",
+        form({
+          file: sparkasse(ROWS[0]!),
+          accountId: bank.id,
+          groupId: ws.g1.id,
+        }),
+      );
+      expect(res.status).toBe(400);
+      expect(await codeOf(res)).toBe("errors.importCurrency");
+    });
   });
 });

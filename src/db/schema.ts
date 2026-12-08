@@ -282,7 +282,8 @@ export const expenseCategories = pgTable(
 /**
  * An account money moves through: a bank account, e.g. "Sparkasse", or cash,
  * e.g. "Cash EUR". Names are unique per workspace. Its kind and currency are
- * set when it is made and never change.
+ * set when it is made and never change. A bank account may keep its IBAN
+ * (unique per workspace), so statement rows to or from it become transfers.
  */
 export const accounts = pgTable(
   "accounts",
@@ -294,9 +295,17 @@ export const accounts = pgTable(
     kind: moneySource().notNull(),
     name: varchar({ length: 100 }).notNull(),
     currency: currency(),
+    /** In its electronic form (no spaces, upper case); `null` when not given. */
+    iban: varchar({ length: 34 }),
     createdAt: createdAt(),
   },
-  (table) => [index("accounts_workspace_id_idx").on(table.workspaceId)],
+  (table) => [
+    index("accounts_workspace_id_idx").on(table.workspaceId),
+    uniqueIndex("accounts_workspace_id_iban_idx").on(
+      table.workspaceId,
+      table.iban,
+    ),
+  ],
 );
 
 /**

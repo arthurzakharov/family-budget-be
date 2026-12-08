@@ -120,6 +120,13 @@
       "when": 1796720231693,
       "tag": "0016_entry_moments",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796745412496,
+      "tag": "0017_account_ibans",
+      "breakpoints": true
     }
   ]
 }

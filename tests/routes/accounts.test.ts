@@ -79,6 +79,7 @@ describe("accounts", () => {
       kind: "bank",
       name: "Sparkasse",
       currency: "EUR",
+      iban: null,
       inUse: false,
     });
     expect(ws.cash).toEqual({
@@ -86,6 +87,7 @@ describe("accounts", () => {
       kind: "cash",
       name: "Cash",
       currency: "EUR",
+      iban: null,
       inUse: false,
     });
     // Renaming keeps the kind.
@@ -172,6 +174,58 @@ describe("accounts", () => {
     );
     expect(missing.status).toBe(404);
     expect(await codeOf(missing)).toBe("errors.accountNotFound");
+  });
+
+  test("an account keeps its IBAN, unique in the workspace", async () => {
+    const ws = await withBanks();
+    const n26 = await ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      { name: "N26", kind: "bank", iban: "de89 3704 0044 0532 0130 00" },
+      201,
+    );
+    const url = `/expenses/accounts/${n26.id}`;
+
+    expect(n26.iban).toBe("DE89370400440532013000");
+    // Renaming without it keeps it; null or "" takes it away.
+    expect(
+      await ws.admin.json<Account>("PUT", url, { name: "N26 Joint" }),
+    ).toMatchObject({ name: "N26 Joint", iban: "DE89370400440532013000" });
+    expect(
+      await ws.admin.json<Account>("PUT", url, { name: "N26", iban: "" }),
+    ).toMatchObject({ iban: null });
+    expect(
+      await ws.admin.json<Account>(
+        "PUT",
+        `/expenses/accounts/${ws.revolut.id}`,
+        {
+          name: "Revolut",
+          iban: "DE89370400440532013000",
+        },
+      ),
+    ).toMatchObject({ iban: "DE89370400440532013000" });
+
+    for (const [body, code] of [
+      [
+        { name: "N26", iban: "DE89 3704 0044 0532 0130 00" },
+        "errors.ibanTaken",
+      ],
+      [{ name: "N26", iban: "DE88370400440532013000" }, "errors.iban"],
+      [{ name: "N26", iban: 42 }, "errors.iban"],
+    ] as const) {
+      const res = await ws.admin.request("PUT", url, body);
+      expect(res.status).toBe(400);
+      expect(await codeOf(res)).toBe(code);
+    }
+    expect(
+      await codeOf(
+        await ws.admin.request("POST", "/expenses/accounts", {
+          name: "Other",
+          kind: "bank",
+          iban: "DE89370400440532013000",
+        }),
+      ),
+    ).toBe("errors.ibanTaken");
   });
 
   test("an account with records cannot be deleted", async () => {

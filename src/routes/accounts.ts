@@ -15,8 +15,11 @@ import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
 import type { Account, Transfer, CurrencyCode } from "@/types/responses";
 
-/** Renaming keeps the kind and currency: they never change. */
-const accountSchema = z.object({ name: Schemas.name });
+/** Editing keeps the kind and currency: they never change. Without `iban`, it stays. */
+const accountSchema = z.object({
+  name: Schemas.name,
+  iban: Schemas.iban.optional(),
+});
 
 const newAccountSchema = accountSchema.extend({
   kind: z.enum(moneySource.enumValues, { error: "errors.accountKind" }),
@@ -71,6 +74,7 @@ const accountColumns = {
   kind: accounts.kind,
   name: accounts.name,
   currency: accounts.currency,
+  iban: accounts.iban,
 };
 
 const transferColumns = {
@@ -117,11 +121,19 @@ export function createAccountRoutes(db: Db) {
     return { found, all };
   }
 
-  function assertFreeName(all: Account[], name: string, ownId?: string) {
-    const taken = all.some(
-      (a) => a.id !== ownId && a.name.toLowerCase() === name.toLowerCase(),
-    );
-    if (taken) throw new ApiError(400, "errors.accountNameTaken");
+  /** Throws unless no other account has the name or the IBAN. */
+  function assertFree(
+    all: Account[],
+    { name, iban }: { name: string; iban?: string | null | undefined },
+    ownId?: string,
+  ) {
+    const others = all.filter((a) => a.id !== ownId);
+    if (others.some((a) => a.name.toLowerCase() === name.toLowerCase())) {
+      throw new ApiError(400, "errors.accountNameTaken");
+    }
+    if (iban && others.some((a) => a.iban === iban)) {
+      throw new ApiError(400, "errors.ibanTaken");
+    }
   }
 
   async function findTransfer(user: CurrentUser, id: string) {
@@ -170,9 +182,14 @@ export function createAccountRoutes(db: Db) {
       admin,
       validate("json", newAccountSchema),
       async (c) => {
-        const { name, kind, currency: requested } = c.req.valid("json");
+        const {
+          name,
+          kind,
+          currency: requested,
+          iban = null,
+        } = c.req.valid("json");
         const { workspaceId } = c.var.user;
-        assertFreeName(await listAccounts(workspaceId), name);
+        assertFree(await listAccounts(workspaceId), { name, iban });
         const currency = await recordCurrency(db, {
           workspaceId,
           sides: [],
@@ -180,7 +197,7 @@ export function createAccountRoutes(db: Db) {
         });
         const [created] = await db
           .insert(accounts)
-          .values({ workspaceId, kind, name, currency })
+          .values({ workspaceId, kind, name, currency, iban })
           .returning(accountColumns);
         return c.json<Account>({ ...created!, inUse: false }, 201);
       },
@@ -190,17 +207,18 @@ export function createAccountRoutes(db: Db) {
       admin,
       validate("json", accountSchema),
       async (c) => {
-        const { name } = c.req.valid("json");
+        const body = c.req.valid("json");
         const { found, all } = await findAccount(
           c.var.user.workspaceId,
           c.req.param("id"),
         );
-        assertFreeName(all, name, found.id);
-        await db
-          .update(accounts)
-          .set({ name })
-          .where(eq(accounts.id, found.id));
-        return c.json<Account>({ ...found, name });
+        const changes = {
+          name: body.name,
+          iban: body.iban === undefined ? found.iban : body.iban,
+        };
+        assertFree(all, changes, found.id);
+        await db.update(accounts).set(changes).where(eq(accounts.id, found.id));
+        return c.json<Account>({ ...found, ...changes });
       },
     )
     .delete("/expenses/accounts/:id", admin, async (c) => {
