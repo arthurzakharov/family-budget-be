@@ -130,17 +130,14 @@ const TRANSFER_NOT_FOUND = "errors.recordNotFound";
 
 /**
  * Accounts (bank accounts and cash) and the transfers between them, crypto
- * and the deposit. Everyone reads the accounts, only the admin adds, edits
- * and deletes them, and sees their balances (see `accountBalances`); an
+ * and the deposit. Everyone reads the accounts with their balances (see
+ * `accountBalances`), only the admin adds, edits and deletes them; an
  * account a record uses cannot be deleted. Transfers work like other group records: everyone reads
  * them, non-viewers change them, both only within the user's groups.
  */
 export function createAccountRoutes(db: Db) {
-  /** The workspace's accounts; with their balances only when `withBalances` (for the admin). */
-  async function listAccounts(
-    workspaceId: string,
-    withBalances = false,
-  ): Promise<Account[]> {
+  /** The workspace's accounts, with their balances. */
+  async function listAccounts(workspaceId: string): Promise<Account[]> {
     const [all, used, balances] = await Promise.all([
       db
         .select({ ...accountColumns, iconAt: accountIcons.updatedAt })
@@ -149,19 +146,19 @@ export function createAccountRoutes(db: Db) {
         .where(eq(accounts.workspaceId, workspaceId))
         .orderBy(accounts.createdAt, accounts.id),
       usedAccounts(db, workspaceId),
-      withBalances ? accountBalances(db, workspaceId) : null,
+      accountBalances(db, workspaceId),
     ]);
     return all.map(({ iconAt, ...a }) => ({
       ...a,
-      balanceCents: balances?.get(a.id) ?? null,
+      balanceCents: balances.get(a.id) ?? 0,
       iconVersion: iconAt ? String(iconAt.getTime()) : null,
       inUse: used.has(a.id),
     }));
   }
 
-  /** The admin's view of one account, as listed. */
+  /** One account, as listed. */
   async function listedAccount(workspaceId: string, id: string) {
-    const all = await listAccounts(workspaceId, true);
+    const all = await listAccounts(workspaceId);
     return all.find((a) => a.id === id)!;
   }
 
@@ -226,12 +223,9 @@ export function createAccountRoutes(db: Db) {
   const editor = requireUser(db, { edit: true });
 
   return new Hono<AppEnv>()
-    .get("/expenses/accounts", reader, async (c) => {
-      const { workspaceId, role } = c.var.user;
-      return c.json<Account[]>(
-        await listAccounts(workspaceId, role === "admin"),
-      );
-    })
+    .get("/expenses/accounts", reader, async (c) =>
+      c.json<Account[]>(await listAccounts(c.var.user.workspaceId)),
+    )
     .post(
       "/expenses/accounts",
       admin,

@@ -368,10 +368,10 @@ export type Account = {
   openingDate: string | null;
   /**
    * What it holds today: the opening balance plus the income, expenses and
-   * transfers dated after the opening day. Counts the records of every
-   * group, so only the admin gets it; `null` for everyone else.
+   * transfers dated after the opening day, of every group (an account's
+   * money is the same whoever looks).
    */
-  balanceCents: number | null;
+  balanceCents: number;
   /**
    * Changes whenever its icon does; `null` without one (then its first
    * letter stands in). The icon is at `GET /expenses/accounts/:id/icon?v=<this>`.

@@ -109,22 +109,21 @@ describe("accounts", () => {
     await ws.admin.json("PUT", `/expenses/accounts/${ws.sparkasse.id}`, {
       name: "sparkasse",
     });
-    // Only the admin sees balances: they count the records of every group.
-    const hidden = { balanceCents: null };
     expect(
       byName(await ws.viewer.json<Account[]>("GET", "/expenses/accounts")),
     ).toEqual([
-      { ...ws.cash, ...hidden },
-      { ...ws.revolut, ...hidden, name: "Revolut Family" },
-      { ...ws.sparkasse, ...hidden, name: "sparkasse" },
+      ws.cash,
+      { ...ws.revolut, name: "Revolut Family" },
+      { ...ws.sparkasse, name: "sparkasse" },
     ]);
   });
 
   test("a balance is the opening balance plus the records after its day", async () => {
     const ws = await withBanks();
     const url = `/expenses/accounts/${ws.sparkasse.id}`;
+    // Everyone sees the same balance, whichever groups they are in.
     const balance = async () =>
-      (await ws.admin.json<Account[]>("GET", "/expenses/accounts")).find(
+      (await ws.viewer.json<Account[]>("GET", "/expenses/accounts")).find(
         (a) => a.id === ws.sparkasse.id,
       )!.balanceCents;
     const add = (date: string, categoryId: string, amountCents: number) =>
@@ -429,7 +428,7 @@ describe("accounts", () => {
     ).toBe(204);
     expect(
       await ws.viewer.json<Account[]>("GET", "/expenses/accounts"),
-    ).toEqual([{ ...ws.revolut, balanceCents: null }]);
+    ).toEqual([ws.revolut]);
   });
 
   test("planned payments and transfers keep their accounts too", async () => {
