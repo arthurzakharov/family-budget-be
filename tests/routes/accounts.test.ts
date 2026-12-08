@@ -80,6 +80,10 @@ describe("accounts", () => {
       name: "Sparkasse",
       currency: "EUR",
       iban: null,
+      openingBalanceCents: 0,
+      openingDate: null,
+      balanceCents: 0,
+      iconVersion: null,
       inUse: false,
     });
     expect(ws.cash).toEqual({
@@ -88,6 +92,10 @@ describe("accounts", () => {
       name: "Cash",
       currency: "EUR",
       iban: null,
+      openingBalanceCents: 0,
+      openingDate: null,
+      balanceCents: 0,
+      iconVersion: null,
       inUse: false,
     });
     // Renaming keeps the kind.
@@ -101,13 +109,109 @@ describe("accounts", () => {
     await ws.admin.json("PUT", `/expenses/accounts/${ws.sparkasse.id}`, {
       name: "sparkasse",
     });
+    // Only the admin sees balances: they count the records of every group.
+    const hidden = { balanceCents: null };
     expect(
       byName(await ws.viewer.json<Account[]>("GET", "/expenses/accounts")),
     ).toEqual([
-      ws.cash,
-      { ...ws.revolut, name: "Revolut Family" },
-      { ...ws.sparkasse, name: "sparkasse" },
+      { ...ws.cash, ...hidden },
+      { ...ws.revolut, ...hidden, name: "Revolut Family" },
+      { ...ws.sparkasse, ...hidden, name: "sparkasse" },
     ]);
+  });
+
+  test("a balance is the opening balance plus the records after its day", async () => {
+    const ws = await withBanks();
+    const url = `/expenses/accounts/${ws.sparkasse.id}`;
+    const balance = async () =>
+      (await ws.admin.json<Account[]>("GET", "/expenses/accounts")).find(
+        (a) => a.id === ws.sparkasse.id,
+      )!.balanceCents;
+    const add = (date: string, categoryId: string, amountCents: number) =>
+      ws.contributor.json(
+        "POST",
+        "/expenses/entries",
+        entry(ws.g1.id, {
+          date,
+          categoryId,
+          amountCents,
+          source: "bank",
+          accountId: ws.sparkasse.id,
+        }),
+        201,
+      );
+    // Before, on and after the opening day; another group's record counts too.
+    await add("2026-11-01", "groceries", 10000);
+    await add("2026-11-02", "groceries", 5000);
+    await add("2026-11-03", "salary", 200000);
+    await add("2026-11-04", "groceries", 1234);
+    await ws.other.json(
+      "POST",
+      "/expenses/transfers",
+      transfer(ws.g2.id, ws.sparkasse, ws.revolut, {
+        date: "2026-11-05",
+        amountCents: 30000,
+      }),
+      201,
+    );
+    await ws.other.json(
+      "POST",
+      "/expenses/transfers",
+      transfer(ws.g2.id, ws.revolut, ws.sparkasse, {
+        date: "2026-11-06",
+        amountCents: 700,
+      }),
+      201,
+    );
+    // Days to come do not count yet.
+    await add("2999-01-01", "groceries", 99999);
+
+    expect(await balance()).toBe(-10000 - 5000 + 200000 - 1234 - 30000 + 700);
+    const edited = await ws.admin.json<Account>("PUT", url, {
+      name: "Sparkasse",
+      openingBalanceCents: 63219,
+      openingDate: "2026-11-02",
+    });
+    expect(edited).toMatchObject({
+      openingBalanceCents: 63219,
+      openingDate: "2026-11-02",
+      balanceCents: 63219 + 200000 - 1234 - 30000 + 700,
+    });
+    // Renaming keeps them; a null day counts every record again.
+    await ws.admin.json("PUT", url, { name: "Sparkasse (Artur)" });
+    expect(await balance()).toBe(edited.balanceCents);
+    await ws.admin.json("PUT", url, { name: "Sparkasse", openingDate: null });
+    expect(await balance()).toBe(
+      63219 - 10000 - 5000 + 200000 - 1234 - 30000 + 700,
+    );
+
+    const n26 = await ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      {
+        name: "N26",
+        kind: "bank",
+        openingBalanceCents: -2500,
+        openingDate: "2026-12-01",
+      },
+      201,
+    );
+    expect(n26).toMatchObject({
+      openingBalanceCents: -2500,
+      openingDate: "2026-12-01",
+      balanceCents: -2500,
+    });
+    for (const [body, code] of [
+      [{ name: "N26", openingBalanceCents: 1.5 }, "errors.openingBalance"],
+      [{ name: "N26", openingDate: "2026-13-01" }, "errors.openingDate"],
+    ] as const) {
+      const res = await ws.admin.request(
+        "PUT",
+        `/expenses/accounts/${n26.id}`,
+        body,
+      );
+      expect(await codeOf(res)).toBe(code);
+    }
   });
 
   test("names are unique across kinds; only the admin changes accounts", async () => {
@@ -228,6 +332,65 @@ describe("accounts", () => {
     ).toBe("errors.ibanTaken");
   });
 
+  test("the admin gives an account an icon; everyone fetches it", async () => {
+    const ws = await withBanks();
+    const url = `/expenses/accounts/${ws.sparkasse.id}/icon`;
+    const PNG = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13,
+    ]);
+    const upload = (bytes: string | Uint8Array, name = "logo") => {
+      const data = new FormData();
+      data.append("file", new File([bytes], name));
+      return ws.admin.request("PUT", url, data);
+    };
+
+    const withIcon = (await (await upload(PNG)).json()) as Account;
+    expect(withIcon).toMatchObject({ id: ws.sparkasse.id, name: "Sparkasse" });
+    expect(withIcon.iconVersion).toMatch(/^\d+$/);
+    const listed = await ws.viewer.json<Account[]>("GET", "/expenses/accounts");
+    expect(listed.find((a) => a.id === ws.sparkasse.id)!.iconVersion).toBe(
+      withIcon.iconVersion,
+    );
+    const fetched = await ws.viewer.request("GET", url);
+    expect(fetched.status).toBe(200);
+    expect(fetched.headers.get("Content-Type")).toBe("image/png");
+    expect(fetched.headers.get("Content-Security-Policy")).toContain("sandbox");
+    expect(new Uint8Array(await fetched.arrayBuffer())).toEqual(PNG);
+
+    // An SVG replaces it; the type comes from the bytes, not the name.
+    const svg =
+      '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"/>';
+    const replaced = (await (await upload(svg, "logo.png")).json()) as Account;
+    expect(replaced.iconVersion).not.toBeNull();
+    expect(
+      (await ws.viewer.request("GET", url)).headers.get("Content-Type"),
+    ).toBe("image/svg+xml");
+
+    for (const bytes of [
+      "not an image",
+      '<svg onload="alert(1)"/>',
+      "<svg><script>alert(1)</script></svg>",
+      "",
+      new Uint8Array(256 * 1024 + 1),
+    ]) {
+      const res = await upload(bytes);
+      expect(res.status).toBe(400);
+      expect(await codeOf(res)).toBe("errors.iconFile");
+    }
+    const data = new FormData();
+    data.append("file", new File([PNG], "logo.png"));
+    expect((await ws.contributor.request("PUT", url, data)).status).toBe(403);
+
+    const removed = await ws.admin.json<Account>("DELETE", url);
+    expect(removed.iconVersion).toBeNull();
+    const gone = await ws.viewer.request("GET", url);
+    expect(gone.status).toBe(404);
+    expect(await codeOf(gone)).toBe("errors.iconNotFound");
+    expect(
+      (await ws.viewer.request("GET", "/expenses/accounts/nope/icon")).status,
+    ).toBe(404);
+  });
+
   test("an account with records cannot be deleted", async () => {
     const ws = await withBanks();
     const spent = await ws.contributor.json<ExpenseEntry>(
@@ -266,7 +429,7 @@ describe("accounts", () => {
     ).toBe(204);
     expect(
       await ws.viewer.json<Account[]>("GET", "/expenses/accounts"),
-    ).toEqual([ws.revolut]);
+    ).toEqual([{ ...ws.revolut, balanceCents: null }]);
   });
 
   test("planned payments and transfers keep their accounts too", async () => {

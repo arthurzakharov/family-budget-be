@@ -20,6 +20,7 @@ function foreignKeys(): string[] {
 describe("schema", () => {
   test("every record belongs to a workspace, and records outlive their user", () => {
     expect(foreignKeys().toSorted()).toEqual([
+      "account_icons.accountId -> accounts.id (cascade)",
       "accounts.workspaceId -> workspaces.id (cascade)",
       "crypto_transactions.groupId -> groups.id (restrict)",
       "crypto_transactions.userId -> users.id (set null)",

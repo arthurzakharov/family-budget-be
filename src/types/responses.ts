@@ -362,6 +362,21 @@ export type Account = {
   currency: CurrencyCode;
   /** Its IBAN (no spaces, upper case); `null` when not given. Statement rows to or from it become transfers. */
   iban: string | null;
+  /** What it held at the end of `openingDate` (e.g. read from the banking app), in cents; may be negative. */
+  openingBalanceCents: number;
+  /** The day of `openingBalanceCents`, `YYYY-MM-DD`; `null`: before every record. */
+  openingDate: string | null;
+  /**
+   * What it holds today: the opening balance plus the income, expenses and
+   * transfers dated after the opening day. Counts the records of every
+   * group, so only the admin gets it; `null` for everyone else.
+   */
+  balanceCents: number | null;
+  /**
+   * Changes whenever its icon does; `null` without one (then its first
+   * letter stands in). The icon is at `GET /expenses/accounts/:id/icon?v=<this>`.
+   */
+  iconVersion: string | null;
   /** Whether any entry, planned payment or transfer uses it; then it cannot be deleted. */
   inUse: boolean;
 };

@@ -284,6 +284,7 @@ export const expenseCategories = pgTable(
  * e.g. "Cash EUR". Names are unique per workspace. Its kind and currency are
  * set when it is made and never change. A bank account may keep its IBAN
  * (unique per workspace), so statement rows to or from it become transfers.
+ * Its balance starts from an opening balance on a day (see `openingDate`).
  */
 export const accounts = pgTable(
   "accounts",
@@ -297,6 +298,14 @@ export const accounts = pgTable(
     currency: currency(),
     /** In its electronic form (no spaces, upper case); `null` when not given. */
     iban: varchar({ length: 34 }),
+    /**
+     * What the account held at the end of `openingDate` (e.g. read from the
+     * banking app), in cents of `currency`; may be negative. Its balance is
+     * this plus the records dated after that day. 0 by default.
+     */
+    openingBalanceCents: integer().notNull().default(0),
+    /** The day `openingBalanceCents` is of; `null`: before every record. */
+    openingDate: date({ mode: "string" }),
     createdAt: createdAt(),
   },
   (table) => [
@@ -307,6 +316,22 @@ export const accounts = pgTable(
     ),
   ],
 );
+
+/**
+ * An account's icon (e.g. the bank's logo), shown before its name; at most
+ * one per account. Kept apart from `accounts` so listing them stays light.
+ * The image is stored base64-encoded; see `lib/icons.ts` for what is taken.
+ */
+export const accountIcons = pgTable("account_icons", {
+  accountId: uuid()
+    .primaryKey()
+    .references(() => accounts.id, { onDelete: "cascade" }),
+  /** One of `ICON_TYPES`, e.g. `image/png`. */
+  contentType: varchar({ length: 32 }).notNull(),
+  data: text().notNull(),
+  /** Changes with every upload, so the image's URL changes too (see `Account.iconVersion`). */
+  updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+});
 
 /**
  * Where money was spent or came from, e.g. "Rewe" or an employer. Entries

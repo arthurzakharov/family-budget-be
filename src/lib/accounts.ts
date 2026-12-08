@@ -1,6 +1,13 @@
-import { eq } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
+import type { PgColumn } from "drizzle-orm/pg-core";
 import type { Db } from "@/db/client";
-import { transfers, expenseEntries, plannedPayments } from "@/db/schema";
+import {
+  accounts,
+  transfers,
+  expenseEntries,
+  plannedPayments,
+} from "@/db/schema";
+import { today } from "@/lib/dates";
 
 /** Ids of the workspace's accounts that some record uses. */
 export async function usedAccounts(
@@ -28,4 +35,66 @@ export async function usedAccounts(
     ...[...entries, ...payments].map(({ id }) => id),
     ...moves.flatMap(({ from, to }) => [from, to].filter((id) => id !== null)),
   ]);
+}
+
+/**
+ * What each of the workspace's accounts holds at the end of `day` (today by
+ * default), in cents of its currency: its opening balance, plus the income,
+ * less the expenses, plus the transfers in, less the transfers out that are
+ * dated after its opening day and not after `day`. Every record counts,
+ * whichever group it is of.
+ */
+export async function accountBalances(
+  db: Db,
+  workspaceId: string,
+  day: string = today(),
+): Promise<Map<string, number>> {
+  // Records that move the balance: after the opening day, up to `day`.
+  const counts = (date: PgColumn): SQL =>
+    and(
+      eq(accounts.workspaceId, workspaceId),
+      sql`(${accounts.openingDate} is null or ${date} > ${accounts.openingDate})`,
+      sql`${date} <= ${day}`,
+    )!;
+  const total = (cents: SQL) => sql<string>`coalesce(sum(${cents}), 0)`;
+  const [opening, entries, outgoing, incoming] = await Promise.all([
+    db
+      .select({ id: accounts.id, cents: accounts.openingBalanceCents })
+      .from(accounts)
+      .where(eq(accounts.workspaceId, workspaceId)),
+    db
+      .select({
+        id: expenseEntries.accountId,
+        cents: total(
+          sql`case when ${expenseEntries.kind} = 'income' then ${expenseEntries.amountCents} else -${expenseEntries.amountCents} end`,
+        ),
+      })
+      .from(expenseEntries)
+      .innerJoin(accounts, eq(accounts.id, expenseEntries.accountId))
+      .where(counts(expenseEntries.date))
+      .groupBy(expenseEntries.accountId),
+    db
+      .select({
+        id: transfers.fromAccountId,
+        cents: total(sql`-${transfers.amountCents}`),
+      })
+      .from(transfers)
+      .innerJoin(accounts, eq(accounts.id, transfers.fromAccountId))
+      .where(counts(transfers.date))
+      .groupBy(transfers.fromAccountId),
+    db
+      .select({
+        id: transfers.toAccountId,
+        cents: total(sql`${transfers.amountCents}`),
+      })
+      .from(transfers)
+      .innerJoin(accounts, eq(accounts.id, transfers.toAccountId))
+      .where(counts(transfers.date))
+      .groupBy(transfers.toAccountId),
+  ]);
+  const balances = new Map(opening.map((a) => [a.id, a.cents]));
+  for (const { id, cents } of [...entries, ...outgoing, ...incoming]) {
+    if (id !== null) balances.set(id, (balances.get(id) ?? 0) + Number(cents));
+  }
+  return balances;
 }

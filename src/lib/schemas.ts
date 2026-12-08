@@ -57,6 +57,13 @@ export const recordUserId = z
   .transform((value) => value ?? undefined);
 
 /** Positive whole cents that fit the database's `integer`. */
+/** An account's opening balance in cents: a whole number, negative when overdrawn. */
+export const balanceCents = z
+  .number({ error: "errors.openingBalance" })
+  .int({ error: "errors.openingBalance" })
+  .min(-2_147_483_648, { error: "errors.openingBalance" })
+  .max(2_147_483_647, { error: "errors.openingBalance" });
+
 export const amountCents = z
   .number({ error: "errors.amount" })
   .int({ error: "errors.amount" })

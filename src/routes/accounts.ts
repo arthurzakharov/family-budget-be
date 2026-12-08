@@ -1,12 +1,19 @@
 import { Hono } from "hono";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import { accounts, transfers, moneySource, transferSide } from "@/db/schema";
+import {
+  accountIcons,
+  accounts,
+  transfers,
+  moneySource,
+  transferSide,
+} from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
-import { usedAccounts } from "@/lib/accounts";
+import { accountBalances, usedAccounts } from "@/lib/accounts";
 import { recordCurrency } from "@/lib/currencies";
+import { iconType, MAX_ICON_BYTES } from "@/lib/icons";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
@@ -15,16 +22,41 @@ import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
 import type { Account, Transfer, CurrencyCode } from "@/types/responses";
 
-/** Editing keeps the kind and currency: they never change. Without `iban`, it stays. */
+/**
+ * Editing keeps the kind and currency: they never change. The IBAN and the
+ * opening balance and its day stay when left out.
+ */
 const accountSchema = z.object({
   name: Schemas.name,
   iban: Schemas.iban.optional(),
+  openingBalanceCents: Schemas.balanceCents.optional(),
+  openingDate: Schemas.date("errors.openingDate").nullable().optional(),
 });
 
 const newAccountSchema = accountSchema.extend({
   kind: z.enum(moneySource.enumValues, { error: "errors.accountKind" }),
   currency: Schemas.currency,
 });
+
+/** An image file, at most `MAX_ICON_BYTES`; its type is checked by its bytes. */
+const iconSchema = z.object({
+  file: z
+    .instanceof(File, { error: "errors.iconFile" })
+    .refine((f) => f.size > 0 && f.size <= MAX_ICON_BYTES, {
+      error: "errors.iconFile",
+    }),
+});
+
+/**
+ * Icons are fetched by URLs that change with them, so they are kept for good.
+ * An SVG opened on its own runs nothing: the sandbox forbids scripts.
+ */
+const ICON_HEADERS = {
+  "Cache-Control": "private, max-age=31536000, immutable",
+  "Content-Security-Policy":
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox",
+  "X-Content-Type-Options": "nosniff",
+};
 
 const side = z.enum(transferSide.enumValues, {
   error: "errors.transferSide",
@@ -75,6 +107,8 @@ const accountColumns = {
   name: accounts.name,
   currency: accounts.currency,
   iban: accounts.iban,
+  openingBalanceCents: accounts.openingBalanceCents,
+  openingDate: accounts.openingDate,
 };
 
 const transferColumns = {
@@ -96,21 +130,39 @@ const TRANSFER_NOT_FOUND = "errors.recordNotFound";
 
 /**
  * Accounts (bank accounts and cash) and the transfers between them, crypto
- * and the deposit. Everyone reads the accounts, only the admin adds, renames
- * and deletes them; an account a record uses cannot be deleted. Transfers work like other group records: everyone reads
+ * and the deposit. Everyone reads the accounts, only the admin adds, edits
+ * and deletes them, and sees their balances (see `accountBalances`); an
+ * account a record uses cannot be deleted. Transfers work like other group records: everyone reads
  * them, non-viewers change them, both only within the user's groups.
  */
 export function createAccountRoutes(db: Db) {
-  async function listAccounts(workspaceId: string): Promise<Account[]> {
-    const [all, used] = await Promise.all([
+  /** The workspace's accounts; with their balances only when `withBalances` (for the admin). */
+  async function listAccounts(
+    workspaceId: string,
+    withBalances = false,
+  ): Promise<Account[]> {
+    const [all, used, balances] = await Promise.all([
       db
-        .select(accountColumns)
+        .select({ ...accountColumns, iconAt: accountIcons.updatedAt })
         .from(accounts)
+        .leftJoin(accountIcons, eq(accountIcons.accountId, accounts.id))
         .where(eq(accounts.workspaceId, workspaceId))
         .orderBy(accounts.createdAt, accounts.id),
       usedAccounts(db, workspaceId),
+      withBalances ? accountBalances(db, workspaceId) : null,
     ]);
-    return all.map((a) => ({ ...a, inUse: used.has(a.id) }));
+    return all.map(({ iconAt, ...a }) => ({
+      ...a,
+      balanceCents: balances?.get(a.id) ?? null,
+      iconVersion: iconAt ? String(iconAt.getTime()) : null,
+      inUse: used.has(a.id),
+    }));
+  }
+
+  /** The admin's view of one account, as listed. */
+  async function listedAccount(workspaceId: string, id: string) {
+    const all = await listAccounts(workspaceId, true);
+    return all.find((a) => a.id === id)!;
   }
 
   /** The workspace's account with `id`, or 404. */
@@ -174,9 +226,12 @@ export function createAccountRoutes(db: Db) {
   const editor = requireUser(db, { edit: true });
 
   return new Hono<AppEnv>()
-    .get("/expenses/accounts", reader, async (c) =>
-      c.json<Account[]>(await listAccounts(c.var.user.workspaceId)),
-    )
+    .get("/expenses/accounts", reader, async (c) => {
+      const { workspaceId, role } = c.var.user;
+      return c.json<Account[]>(
+        await listAccounts(workspaceId, role === "admin"),
+      );
+    })
     .post(
       "/expenses/accounts",
       admin,
@@ -187,6 +242,8 @@ export function createAccountRoutes(db: Db) {
           kind,
           currency: requested,
           iban = null,
+          openingBalanceCents = 0,
+          openingDate = null,
         } = c.req.valid("json");
         const { workspaceId } = c.var.user;
         assertFree(await listAccounts(workspaceId), { name, iban });
@@ -197,9 +254,20 @@ export function createAccountRoutes(db: Db) {
         });
         const [created] = await db
           .insert(accounts)
-          .values({ workspaceId, kind, name, currency, iban })
-          .returning(accountColumns);
-        return c.json<Account>({ ...created!, inUse: false }, 201);
+          .values({
+            workspaceId,
+            kind,
+            name,
+            currency,
+            iban,
+            openingBalanceCents,
+            openingDate,
+          })
+          .returning({ id: accounts.id });
+        return c.json<Account>(
+          await listedAccount(workspaceId, created!.id),
+          201,
+        );
       },
     )
     .put(
@@ -208,19 +276,77 @@ export function createAccountRoutes(db: Db) {
       validate("json", accountSchema),
       async (c) => {
         const body = c.req.valid("json");
+        const { workspaceId } = c.var.user;
         const { found, all } = await findAccount(
-          c.var.user.workspaceId,
+          workspaceId,
           c.req.param("id"),
         );
         const changes = {
           name: body.name,
           iban: body.iban === undefined ? found.iban : body.iban,
+          openingBalanceCents:
+            body.openingBalanceCents ?? found.openingBalanceCents,
+          openingDate:
+            body.openingDate === undefined
+              ? found.openingDate
+              : body.openingDate,
         };
         assertFree(all, changes, found.id);
         await db.update(accounts).set(changes).where(eq(accounts.id, found.id));
-        return c.json<Account>({ ...found, ...changes });
+        return c.json<Account>(await listedAccount(workspaceId, found.id));
       },
     )
+    .get("/expenses/accounts/:id/icon", reader, async (c) => {
+      const id = recordId(c.req.param("id"), "errors.iconNotFound");
+      const [icon] = await db
+        .select({
+          contentType: accountIcons.contentType,
+          data: accountIcons.data,
+        })
+        .from(accountIcons)
+        .innerJoin(accounts, eq(accounts.id, accountIcons.accountId))
+        .where(
+          and(
+            eq(accountIcons.accountId, id),
+            eq(accounts.workspaceId, c.var.user.workspaceId),
+          ),
+        );
+      if (!icon) throw new ApiError(404, "errors.iconNotFound");
+      return c.body(Buffer.from(icon.data, "base64"), 200, {
+        ...ICON_HEADERS,
+        "Content-Type": icon.contentType,
+      });
+    })
+    .put(
+      "/expenses/accounts/:id/icon",
+      admin,
+      validate("form", iconSchema),
+      async (c) => {
+        const { workspaceId } = c.var.user;
+        const { found } = await findAccount(workspaceId, c.req.param("id"));
+        const bytes = new Uint8Array(
+          await c.req.valid("form").file.arrayBuffer(),
+        );
+        const contentType = iconType(bytes);
+        if (!contentType) throw new ApiError(400, "errors.iconFile");
+        const icon = {
+          contentType,
+          data: Buffer.from(bytes).toString("base64"),
+          updatedAt: new Date(),
+        };
+        await db
+          .insert(accountIcons)
+          .values({ accountId: found.id, ...icon })
+          .onConflictDoUpdate({ target: accountIcons.accountId, set: icon });
+        return c.json<Account>(await listedAccount(workspaceId, found.id));
+      },
+    )
+    .delete("/expenses/accounts/:id/icon", admin, async (c) => {
+      const { workspaceId } = c.var.user;
+      const { found } = await findAccount(workspaceId, c.req.param("id"));
+      await db.delete(accountIcons).where(eq(accountIcons.accountId, found.id));
+      return c.json<Account>(await listedAccount(workspaceId, found.id));
+    })
     .delete("/expenses/accounts/:id", admin, async (c) => {
       const { found } = await findAccount(
         c.var.user.workspaceId,

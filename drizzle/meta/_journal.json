@@ -127,6 +127,20 @@
       "when": 1796745412496,
       "tag": "0017_account_ibans",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796748744474,
+      "tag": "0018_account_opening_balances",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796749081817,
+      "tag": "0019_account_icons",
+      "breakpoints": true
     }
   ]
 }
