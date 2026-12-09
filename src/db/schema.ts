@@ -26,6 +26,7 @@ import {
   uniqueIndex,
   uuid,
   varchar,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import type { CurrencyCode } from "@/types/responses";
 
@@ -61,16 +62,17 @@ export const categoryKind = pgEnum("category_kind", ["expense", "income"]);
 /** Where an entry's money came from or went to, and the kind of an account. */
 export const moneySource = pgEnum("money_source", ["bank", "cash"]);
 
-/** Where a transfer's money left from or arrived: a bank account, cash, crypto or the deposit. */
 /**
  * What an account's money is for: everyday money (its balance), the
- * interest-bearing deposit or ETF savings. Each transfer side is an account
- * and one of its purposes.
+ * interest-bearing deposit, ETF savings or crypto trading (money moved to the
+ * account's exchange, e.g. Revolut X). Each transfer side is an account and
+ * one of its purposes.
  */
 export const accountPurpose = pgEnum("account_purpose", [
   "current",
   "deposit",
   "etf",
+  "crypto",
 ]);
 
 /** One household. Logging in finds the workspace by its (unique) email. */
@@ -241,6 +243,14 @@ export const cryptoTransactions = pgTable(
       .default(0),
     /** The currency of `price` and `fee`: the default currency when the transaction was added. */
     currency: currency(),
+    /**
+     * The transfer that paid for a buy (money into an account's crypto) or
+     * took in a sell's money (out of it); `null`: not linked. Several trades
+     * may share one transfer.
+     */
+    transferId: uuid().references((): AnyPgColumn => transfers.id, {
+      onDelete: "set null",
+    }),
   },
   (table) => [
     check("crypto_transactions_amount_positive", sql`${table.amount} > 0`),
@@ -250,6 +260,7 @@ export const cryptoTransactions = pgTable(
       table.workspaceId,
       table.date,
     ),
+    index("crypto_transactions_transfer_id_idx").on(table.transferId),
   ],
 );
 
@@ -466,6 +477,11 @@ export const expenseEntries = pgTable(
     completedAt: timestamp({ mode: "string" }).notNull(),
     /** Whether `startedAt` and `completedAt` have exact times (given by hand or by the statement). */
     hasTime: boolean().notNull().default(false),
+    /**
+     * Imported from a statement row that was not completed yet (pending at
+     * the bank): a later statement's completed row fills it in.
+     */
+    pending: boolean().notNull().default(false),
   },
   (table) => [
     check(
@@ -511,6 +527,8 @@ export const transfers = pgTable(
     note: varchar({ length: 200 }).notNull().default(""),
     /** A fingerprint of the statement row an imported transfer came from (see `expenseEntries.importKey`); `null` for others. */
     importKey: varchar({ length: 64 }),
+    /** Imported from a row that was not completed yet (see `expenseEntries.pending`). */
+    pending: boolean().notNull().default(false),
   },
   (table) => [
     check("transfers_amount_cents_positive", sql`${table.amountCents} > 0`),
@@ -535,6 +553,68 @@ export const transfers = pgTable(
       sql`not (${table.fromAccountId} is not distinct from ${table.toAccountId} and ${table.fromPurpose} is not distinct from ${table.toPurpose})`,
     ),
     index("transfers_workspace_id_date_idx").on(table.workspaceId, table.date),
+  ],
+);
+
+/**
+ * An ETF (or other fund) the workspace saves in, as the admin lists it: its
+ * ISIN and a name. Money put into ETF savings can be split among them.
+ */
+export const etfs = pgTable(
+  "etfs",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    workspaceId: uuid()
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    isin: varchar({ length: 12 }).notNull(),
+    name: varchar({ length: 100 }).notNull(),
+    /**
+     * The listing prices come from (Yahoo Finance symbol, e.g. `EUNL.DE`):
+     * set by the admin, or found by ISIN on the first price fetch.
+     */
+    symbol: varchar({ length: 20 }),
+    /** The listing's last fetched price, per unit, in `priceCurrency`. */
+    price: numeric({ precision: 38, scale: 18, mode: "number" }),
+    priceCurrency: varchar({ length: 3 }).$type<CurrencyCode>(),
+    priceFetchedAt: timestamp({ withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    uniqueIndex("etfs_workspace_id_isin_idx").on(table.workspaceId, table.isin),
+  ],
+);
+
+/**
+ * How much of a transfer to or from ETF savings went into (or came out of)
+ * one fund. A transfer's parts add up to at most its amount; the rest is not
+ * split yet. A fund with parts cannot be deleted.
+ */
+export const etfAllocations = pgTable(
+  "etf_allocations",
+  {
+    transferId: uuid()
+      .notNull()
+      .references(() => transfers.id, { onDelete: "cascade" }),
+    etfId: uuid()
+      .notNull()
+      .references(() => etfs.id, { onDelete: "restrict" }),
+    /** Positive, in cents of the transfer's currency. */
+    amountCents: integer().notNull(),
+    /** Fund units bought or sold, positive; `null` when not entered (the part is then not valued). */
+    units: numeric({ precision: 38, scale: 18, mode: "number" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.transferId, table.etfId] }),
+    check(
+      "etf_allocations_units_positive",
+      sql`${table.units} IS NULL OR ${table.units} > 0`,
+    ),
+    check(
+      "etf_allocations_amount_cents_positive",
+      sql`${table.amountCents} > 0`,
+    ),
+    index("etf_allocations_etf_id_idx").on(table.etfId),
   ],
 );
 

@@ -1,10 +1,15 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
 import type {
+  Account,
   CoinPrices,
+  CryptoMatch,
   CryptoTransaction,
   ErrorResponse,
+  SavingsTransaction,
+  Transfer,
 } from "@/types/responses";
+import { tradeCents } from "@/routes/crypto";
 import {
   Browser,
   createTestApp,
@@ -92,6 +97,7 @@ describe("crypto transactions", () => {
       price: 91234.56,
       fee: 0,
       currency: "EUR",
+      transferId: null,
     });
     expect(await ws.viewer.json("GET", "/crypto/transactions")).toEqual([mine]);
     expect(
@@ -237,6 +243,246 @@ describe("crypto transactions", () => {
     expect(await ws.contributor.json("GET", "/crypto/transactions")).toEqual(
       [],
     );
+  });
+});
+
+describe("crypto money", () => {
+  /** Revolut: everyday money and crypto trading (Revolut X). */
+  const withRevolut = (ws: Awaited<ReturnType<typeof setupWorkspace>>) =>
+    ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      { name: "Revolut", kind: "bank", purposes: ["current", "crypto"] },
+      201,
+    );
+
+  /** Money moved between Revolut's everyday money and its crypto: `in` to crypto, else out of it. */
+  const move = (
+    groupId: string,
+    revolut: Account,
+    amountCents: number,
+    into = true,
+    date = "2026-01-01",
+  ) => ({
+    groupId,
+    date,
+    fromAccountId: revolut.id,
+    fromPurpose: into ? "current" : "crypto",
+    toAccountId: revolut.id,
+    toPurpose: into ? "crypto" : "current",
+    amountCents,
+  });
+
+  test("a trade's money: coins times price, plus a buy's fee, less a sell's", () => {
+    const trade = { amount: 0.5, price: 100, fee: 1.5 };
+    expect(tradeCents({ ...trade, type: "buy" })).toBe(5150);
+    expect(tradeCents({ ...trade, type: "sell" })).toBe(4850);
+  });
+
+  test("transfers to and from accounts' crypto are its money", async () => {
+    const ws = await setupWorkspace(db);
+    const revolut = await withRevolut(ws);
+    const sent = await ws.contributor.json<Transfer>(
+      "POST",
+      "/expenses/transfers",
+      move(ws.g1.id, revolut, 100_000),
+      201,
+    );
+    await ws.other.json(
+      "POST",
+      "/expenses/transfers",
+      move(ws.g2.id, revolut, 5000),
+      201,
+    );
+
+    expect(
+      await ws.viewer.json<SavingsTransaction[]>("GET", "/crypto/transfers"),
+    ).toEqual([
+      {
+        id: `${sent.id}:deposit`,
+        transferId: sent.id,
+        userId: ws.users.contributor.id,
+        groupId: ws.g1.id,
+        date: "2026-01-01",
+        type: "deposit",
+        amountCents: 100_000,
+        currency: "EUR",
+        accountId: revolut.id,
+        otherAccountId: revolut.id,
+        otherPurpose: "current",
+        note: "",
+        pending: false,
+      },
+    ]);
+  });
+
+  test("trades and transfers of the same day and money are offered as matches", async () => {
+    const ws = await setupWorkspace(db);
+    const revolut = await withRevolut(ws);
+    const post = <T>(url: string, body: object) =>
+      ws.contributor.json<T>("POST", url, body, 201);
+    // 0.01 BTC at 99 000 with a 10 € fee: 1 000 €.
+    const buy = await post<CryptoTransaction>(
+      "/crypto/transactions",
+      tx(ws.g1.id, { amount: 0.01, price: 99_000, fee: 10 }),
+    );
+    // Sold for 500 €, less a 2 € fee.
+    const sell = await post<CryptoTransaction>(
+      "/crypto/transactions",
+      tx(ws.g1.id, { type: "sell", amount: 0.005, price: 100_000, fee: 2 }),
+    );
+    // Not a trade, another day, other money: no matches.
+    await post("/crypto/transactions", tx(ws.g1.id, { type: "reward" }));
+    await post(
+      "/crypto/transactions",
+      tx(ws.g1.id, {
+        date: "2026-01-02",
+        amount: 0.01,
+        price: 99_000,
+        fee: 10,
+      }),
+    );
+    const paid = await post<Transfer>(
+      "/expenses/transfers",
+      move(ws.g1.id, revolut, 100_001),
+    );
+    const cashedOut = await post<Transfer>(
+      "/expenses/transfers",
+      move(ws.g1.id, revolut, 49_800, false),
+    );
+    await post("/expenses/transfers", move(ws.g1.id, revolut, 77_700));
+    // Another group's transfer is not seen.
+    await ws.other.json(
+      "POST",
+      "/expenses/transfers",
+      move(ws.g2.id, revolut, 100_000),
+      201,
+    );
+
+    expect(
+      await ws.viewer.json<CryptoMatch[]>("GET", "/crypto/matches"),
+    ).toEqual([
+      { cryptoTransactionId: buy.id, transferId: paid.id },
+      { cryptoTransactionId: sell.id, transferId: cashedOut.id },
+    ]);
+
+    // Linked, the pair is no longer offered; nor is the transfer for other trades.
+    const linked = await ws.contributor.json<CryptoTransaction>(
+      "PUT",
+      `/crypto/transactions/${buy.id}/transfer`,
+      { transferId: paid.id },
+    );
+    expect(linked.transferId).toBe(paid.id);
+    expect(
+      await ws.viewer.json<CryptoMatch[]>("GET", "/crypto/matches"),
+    ).toEqual([{ cryptoTransactionId: sell.id, transferId: cashedOut.id }]);
+
+    // Unlinked, it is offered again.
+    expect(
+      (
+        await ws.contributor.json<CryptoTransaction>(
+          "PUT",
+          `/crypto/transactions/${buy.id}/transfer`,
+          { transferId: null },
+        )
+      ).transferId,
+    ).toBeNull();
+    expect(
+      await ws.viewer.json<CryptoMatch[]>("GET", "/crypto/matches"),
+    ).toHaveLength(2);
+  });
+
+  test("only trades link, to visible transfers going their way", async () => {
+    const ws = await setupWorkspace(db);
+    const revolut = await withRevolut(ws);
+    const post = <T>(url: string, body: object) =>
+      ws.contributor.json<T>("POST", url, body, 201);
+    const buy = await post<CryptoTransaction>(
+      "/crypto/transactions",
+      tx(ws.g1.id),
+    );
+    const reward = await post<CryptoTransaction>(
+      "/crypto/transactions",
+      tx(ws.g1.id, { type: "reward" }),
+    );
+    const out = await post<Transfer>(
+      "/expenses/transfers",
+      move(ws.g1.id, revolut, 1000, false),
+    );
+    const hidden = await ws.other.json<Transfer>(
+      "POST",
+      "/expenses/transfers",
+      move(ws.g2.id, revolut, 1000),
+      201,
+    );
+    const link = (id: string, transferId: string) =>
+      ws.contributor.request("PUT", `/crypto/transactions/${id}/transfer`, {
+        transferId,
+      });
+
+    expect(await codeOf(await link(reward.id, out.id))).toBe(
+      "errors.cryptoLinkType",
+    );
+    expect(await codeOf(await link(buy.id, out.id))).toBe(
+      "errors.cryptoLinkTransfer",
+    );
+    expect(await codeOf(await link(buy.id, hidden.id))).toBe(
+      "errors.recordNotFound",
+    );
+    expect(await codeOf(await link(buy.id, "nope"))).toBe(
+      "errors.recordNotFound",
+    );
+    expect(
+      (
+        await ws.viewer.request(
+          "PUT",
+          `/crypto/transactions/${buy.id}/transfer`,
+          { transferId: null },
+        )
+      ).status,
+    ).toBe(403);
+  });
+
+  test("a trade of another type, or a deleted transfer, loses its link", async () => {
+    const ws = await setupWorkspace(db);
+    const revolut = await withRevolut(ws);
+    const buy = await ws.contributor.json<CryptoTransaction>(
+      "POST",
+      "/crypto/transactions",
+      tx(ws.g1.id),
+      201,
+    );
+    const paid = await ws.contributor.json<Transfer>(
+      "POST",
+      "/expenses/transfers",
+      move(ws.g1.id, revolut, 1000),
+      201,
+    );
+    const link = () =>
+      ws.contributor.json("PUT", `/crypto/transactions/${buy.id}/transfer`, {
+        transferId: paid.id,
+      });
+    const edit = (over: object) =>
+      ws.contributor.json<CryptoTransaction>(
+        "PUT",
+        `/crypto/transactions/${buy.id}`,
+        tx(ws.g1.id, over),
+      );
+
+    await link();
+    // The same type keeps it.
+    expect((await edit({ price: 1 })).transferId).toBe(paid.id);
+    expect((await edit({ type: "sell" })).transferId).toBeNull();
+
+    await edit({ type: "buy" });
+    await link();
+    await ws.contributor.request("DELETE", `/expenses/transfers/${paid.id}`);
+    expect(
+      await ws.contributor.json<CryptoTransaction[]>(
+        "GET",
+        "/crypto/transactions",
+      ),
+    ).toEqual([expect.objectContaining({ transferId: null })]);
   });
 });
 

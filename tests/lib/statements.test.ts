@@ -7,13 +7,14 @@ const HEADER =
 const revolut = (...rows: string[]) => [HEADER, ...rows].join("\n");
 
 describe("readStatement", () => {
-  test("reads Revolut: completed rows, fee taken off, sign gives the kind", () => {
+  test("reads Revolut: completed and pending rows, fee taken off, sign gives the kind", () => {
     const statement = readStatement(
       revolut(
         "Card Payment,Current,2026-11-01 10:00:00,2026-11-02 09:00:00, Rewe ,-12.34,0.00,EUR,COMPLETED,100",
         "Topup,Current,2026-11-03 10:00:00,2026-11-03 10:00:01,Salary,1000,1.50,eur,COMPLETED,1098.5",
         "Card Payment,Current,2026-11-04T10:00,,Lidl,-5,0,EUR,COMPLETED,1093.5",
         "Card Payment,Current,2026-11-04 10:00:00,,Pending,-5,0,EUR,PENDING,",
+        "Card Payment,Current,2026-11-04 10:00:00,,Declined,-5,0,EUR,DECLINED,",
         "Card Payment,Current,2026-11-04 10:00:00,,Zero,-1,-1,EUR,COMPLETED,",
         "Card Payment,Current,2026-11-04 10:00:00,,Bad,abc,0,EUR,COMPLETED,",
         "Card Payment,Current,2026-11-04 10:00:00,,Coin,-1,0,XYZ,COMPLETED,",
@@ -34,6 +35,8 @@ describe("readStatement", () => {
         place: "Rewe",
         details: "",
         transfer: false,
+        crypto: false,
+        pending: false,
         counterpartIban: null,
         startedAt: "2026-11-01 10:00:00",
         completedAt: "2026-11-02 09:00:00",
@@ -47,6 +50,8 @@ describe("readStatement", () => {
         place: "Salary",
         details: "",
         transfer: true,
+        crypto: false,
+        pending: false,
         counterpartIban: null,
         startedAt: "2026-11-03 10:00:00",
         completedAt: "2026-11-03 10:00:01",
@@ -60,8 +65,26 @@ describe("readStatement", () => {
         place: "Lidl",
         details: "",
         transfer: false,
+        crypto: false,
+        pending: false,
         counterpartIban: null,
         // Seconds default to 0; no completion time.
+        startedAt: "2026-11-04 10:00:00",
+        completedAt: null,
+      },
+      // Not completed yet: its start day.
+      {
+        date: "2026-11-04",
+        key: "k",
+        kind: "expense",
+        amountCents: 500,
+        currency: "EUR",
+        place: "Pending",
+        details: "",
+        transfer: false,
+        crypto: false,
+        pending: true,
+        counterpartIban: null,
         startedAt: "2026-11-04 10:00:00",
         completedAt: null,
       },
@@ -74,6 +97,8 @@ describe("readStatement", () => {
         place: "",
         details: "",
         transfer: false,
+        crypto: false,
+        pending: false,
         counterpartIban: null,
         startedAt: "2026-11-05 10:00:00",
         completedAt: null,
@@ -92,7 +117,21 @@ describe("readStatement", () => {
     expect(twice.rows[1]!.key).not.toBe(twice.rows[0]!.key);
   });
 
-  test("reads Sparkasse: booked rows, German numbers, the payee's IBAN", () => {
+  test("Revolut X transfers are crypto rows", () => {
+    const [row] = readStatement(
+      revolut(
+        "REVX_TRANSFER,Current,2026-11-30 22:24:47,2026-11-30 22:24:47,EUR → Revolut X,-1000.00,0.00,EUR,COMPLETED,28.75",
+      ),
+    ).rows;
+    expect(row).toMatchObject({
+      kind: "expense",
+      amountCents: 100_000,
+      transfer: false,
+      crypto: true,
+    });
+  });
+
+  test("reads Sparkasse: booked and noted rows, German numbers, the payee's IBAN", () => {
     const columns = [
       "Auftragskonto",
       "Buchungstag",
@@ -195,7 +234,7 @@ describe("readStatement", () => {
     );
 
     expect(statement.format).toBe("sparkasse");
-    expect(statement.skipped).toBe(3);
+    expect(statement.skipped).toBe(2);
     expect(statement.rows.map((r) => ({ ...r, key: "k" }))).toEqual([
       {
         date: "2026-12-05",
@@ -206,6 +245,8 @@ describe("readStatement", () => {
         place: "Artur Zakharov",
         details: "OBA DATUM 05.12.2026, 19.02 UHR",
         transfer: false,
+        crypto: false,
+        pending: false,
         counterpartIban: "DE08100101782900404890",
         startedAt: "2026-12-05 19:02:00",
         completedAt: null,
@@ -219,6 +260,8 @@ describe("readStatement", () => {
         place: "Employer GmbH",
         details: "Lohn 11/2026",
         transfer: false,
+        crypto: false,
+        pending: false,
         counterpartIban: "DE55251523750045286929",
         startedAt: null,
         completedAt: null,
@@ -232,7 +275,25 @@ describe("readStatement", () => {
         place: "ENTGELTABSCHLUSS",
         details: "Entgeltabrechnung",
         transfer: false,
+        crypto: false,
+        pending: false,
         counterpartIban: null,
+        startedAt: null,
+        completedAt: null,
+      },
+      // Only noted, not booked yet: pending.
+      {
+        date: "2026-12-07",
+        key: "k",
+        kind: "expense",
+        amountCents: 2250,
+        currency: "EUR",
+        place: "Kita",
+        details: "Re.Nr. 1",
+        transfer: false,
+        crypto: false,
+        pending: true,
+        counterpartIban: "DE52850503000221180702",
         startedAt: null,
         completedAt: null,
       },

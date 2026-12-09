@@ -62,6 +62,7 @@ describe("statement imports", () => {
       columns: HEADER.split(","),
       rows: 3,
       transfers: 0,
+      pending: 0,
       topUps: false,
       choices: [],
       skipped: 1,
@@ -112,6 +113,7 @@ describe("statement imports", () => {
       format: "revolut",
       added: 3,
       transfers: 0,
+      updated: 0,
       duplicates: 0,
       skipped: 1,
       uncategorized: 1,
@@ -144,6 +146,7 @@ describe("statement imports", () => {
         startedAt: "2026-11-01 10:00:00",
         completedAt: "2026-11-02 09:00:00",
         hasTime: true,
+        pending: false,
       },
       expect.objectContaining({
         id: "id",
@@ -323,6 +326,7 @@ describe("statement imports", () => {
       format: "revolut",
       added: 0,
       transfers: 0,
+      updated: 0,
       duplicates: 0,
       skipped: 1,
       uncategorized: 0,
@@ -396,6 +400,7 @@ describe("statement imports", () => {
         amountCents: 5000,
         currency: "EUR",
         note: "",
+        pending: false,
       },
       expect.objectContaining({
         fromAccountId: ws.cash.id,
@@ -409,6 +414,245 @@ describe("statement imports", () => {
         (p) => p.name,
       ),
     ).toEqual(["Rewe"]);
+  });
+
+  test("Revolut X rows move money to and from the account's crypto", async () => {
+    const ws = await setupWorkspace(db);
+    const add = (purposes: string[]) =>
+      ws.admin.json<Account>(
+        "POST",
+        "/expenses/accounts",
+        { name: `Revolut ${purposes.join()}`, kind: "bank", purposes },
+        201,
+      );
+    const revolut = await add(["current", "crypto"]);
+    const plain = await add(["current"]);
+    const rows = [
+      ROWS[0]!,
+      "REVX_TRANSFER,Current,2026-11-30 22:24:47,2026-11-30 22:24:47,EUR → Revolut X,-1000.00,0.00,EUR,COMPLETED,28.75",
+      "REVX_TRANSFER,Current,2026-12-01 10:00:00,2026-12-01 10:00:00,Revolut X → EUR,250,0,EUR,COMPLETED,278.75",
+    ];
+
+    const blind = await ws.contributor.json<ImportPreview>(
+      "POST",
+      "/expenses/imports/preview",
+      form({ file: statement(...rows) }),
+    );
+    const preview = await ws.contributor.json<ImportPreview>(
+      "POST",
+      "/expenses/imports/preview",
+      form({ file: statement(...rows), accountId: revolut.id }),
+    );
+    const refused = await ws.contributor.request(
+      "POST",
+      "/expenses/imports",
+      form({
+        file: statement(...rows),
+        accountId: plain.id,
+        groupId: ws.g1.id,
+      }),
+    );
+    const result = await ws.contributor.json<ImportResult>(
+      "POST",
+      "/expenses/imports",
+      form({
+        file: statement(...rows),
+        accountId: revolut.id,
+        groupId: ws.g1.id,
+      }),
+      201,
+    );
+
+    // They are not top-ups: no other account to pick.
+    expect(blind).toMatchObject({ transfers: 2, topUps: false });
+    expect(preview).toMatchObject({ transfers: 2, topUps: false, choices: [] });
+    expect(refused.status).toBe(400);
+    expect(await codeOf(refused)).toBe("errors.importCrypto");
+    expect(result).toMatchObject({ added: 1, transfers: 2 });
+    const moved = await ws.contributor.json<Transfer[]>(
+      "GET",
+      "/expenses/transfers",
+    );
+    expect(
+      moved.map((t) => [t.date, t.fromPurpose, t.toPurpose, t.amountCents]),
+    ).toEqual([
+      ["2026-11-30", "current", "crypto", 100_000],
+      ["2026-12-01", "crypto", "current", 25_000],
+    ]);
+    expect(
+      moved.every(
+        (t) => t.fromAccountId === revolut.id && t.toAccountId === revolut.id,
+      ),
+    ).toBe(true);
+  });
+
+  describe("pending rows", () => {
+    const PENDING =
+      "Card Payment,Current,2026-12-09 08:09:11,,REWE.de,-9.66,0.00,EUR,PENDING,";
+    const COMPLETED =
+      "Card Payment,Current,2026-12-09 08:09:11,2026-12-10 07:00:00,REWE.de,-9.66,0.00,EUR,COMPLETED,90.34";
+    const importInto = (
+      ws: Awaited<ReturnType<typeof setupWorkspace>>,
+      rows: string[],
+      keep?: string,
+    ) =>
+      ws.contributor.json<ImportResult>(
+        "POST",
+        "/expenses/imports",
+        form({
+          file: statement(...rows),
+          accountId: ws.cash.id,
+          groupId: ws.g1.id,
+          keep,
+        }),
+        201,
+      );
+    const previewOf = (
+      ws: Awaited<ReturnType<typeof setupWorkspace>>,
+      rows: string[],
+    ) =>
+      ws.contributor.json<ImportPreview>(
+        "POST",
+        "/expenses/imports/preview",
+        form({ file: statement(...rows), accountId: ws.cash.id }),
+      );
+    const entriesOf = (ws: Awaited<ReturnType<typeof setupWorkspace>>) =>
+      ws.contributor.json<ExpenseEntry[]>("GET", "/expenses/entries");
+
+    test("are imported, and their completed row fills them in once confirmed a duplicate", async () => {
+      const ws = await setupWorkspace(db);
+
+      expect((await previewOf(ws, [PENDING])).pending).toBe(1);
+      expect(await importInto(ws, [PENDING])).toMatchObject({ added: 1 });
+      // The same pending row again is imported before.
+      expect(await importInto(ws, [PENDING])).toMatchObject({
+        added: 0,
+        duplicates: 1,
+      });
+      const pending = (await entriesOf(ws))[0]!;
+      expect(pending).toMatchObject({
+        pending: true,
+        date: "2026-12-09",
+        startedAt: "2026-12-09 08:09:11",
+        completedAt: "2026-12-09 08:09:11",
+      });
+
+      // Completed a day later: the user is asked, as for a duplicate.
+      const preview = await previewOf(ws, [COMPLETED]);
+      expect(preview.pending).toBe(0);
+      expect(preview.suspects).toEqual([
+        expect.objectContaining({
+          date: "2026-12-10",
+          matches: [
+            {
+              id: pending.id,
+              userId: ws.users.contributor.id,
+              note: "",
+              pending: true,
+            },
+          ],
+        }),
+      ]);
+      // Left out as its duplicate, it fills the pending entry in.
+      expect(await importInto(ws, [COMPLETED])).toMatchObject({
+        added: 0,
+        updated: 1,
+        duplicates: 0,
+      });
+      expect(await entriesOf(ws)).toEqual([
+        {
+          ...pending,
+          date: "2026-12-10",
+          startedAt: "2026-12-09 08:09:11",
+          completedAt: "2026-12-10 07:00:00",
+          pending: false,
+        },
+      ]);
+      // Filled in, the row counts as imported; nothing is pending any more.
+      expect(await importInto(ws, [COMPLETED])).toMatchObject({
+        added: 0,
+        updated: 0,
+        duplicates: 1,
+      });
+      const later = await previewOf(ws, [COMPLETED.replace("-9.66", "-1.00")]);
+      expect(later.suspects).toEqual([]);
+    });
+
+    test("a completed row kept as another payment leaves the pending one as it is", async () => {
+      const ws = await setupWorkspace(db);
+      await importInto(ws, [PENDING]);
+      const { suspects } = await previewOf(ws, [COMPLETED]);
+
+      expect(await importInto(ws, [COMPLETED], suspects[0]!.key)).toMatchObject(
+        { added: 1, updated: 0 },
+      );
+      expect(
+        (await entriesOf(ws))
+          .toSorted((a, b) => a.date.localeCompare(b.date))
+          .map((e) => [e.date, e.completedAt]),
+      ).toEqual([
+        ["2026-12-09", "2026-12-09 08:09:11"],
+        ["2026-12-10", "2026-12-10 07:00:00"],
+      ]);
+    });
+
+    test("completed the same day, the pending record is listed once", async () => {
+      const ws = await setupWorkspace(db);
+      await importInto(ws, [PENDING]);
+
+      const { suspects } = await previewOf(ws, [
+        COMPLETED.replace("2026-12-10 07:00:00", "2026-12-09 20:00:00"),
+      ]);
+      expect(suspects[0]!.matches).toEqual([
+        expect.objectContaining({ pending: true }),
+      ]);
+    });
+
+    test("a pending record more than a week older is not the row's", async () => {
+      const ws = await setupWorkspace(db);
+      await importInto(ws, [PENDING]);
+
+      const { suspects } = await previewOf(ws, [
+        COMPLETED.replace("2026-12-10 07:00:00", "2026-12-17 07:00:00"),
+      ]);
+      expect(suspects).toEqual([]);
+    });
+
+    test("pending top-ups are filled in by their completed row", async () => {
+      const ws = await setupWorkspace(db);
+      const bank = await ws.admin.json<Account>(
+        "POST",
+        "/expenses/accounts",
+        { name: "Sparkasse", kind: "bank" },
+        201,
+      );
+      const topUp = (state: string, completed: string) =>
+        `Topup,Current,2026-12-08 10:00:00,${completed},Top-up,50,0,EUR,${state},`;
+      const send = (row: string) =>
+        ws.contributor.json<ImportResult>(
+          "POST",
+          "/expenses/imports",
+          form({
+            file: statement(row),
+            accountId: ws.cash.id,
+            transferAccountId: bank.id,
+            groupId: ws.g1.id,
+          }),
+          201,
+        );
+
+      expect(await send(topUp("PENDING", ""))).toMatchObject({ transfers: 1 });
+      expect(
+        await send(topUp("COMPLETED", "2026-12-09 09:00:00")),
+      ).toMatchObject({ transfers: 0, updated: 1 });
+      const moved = await ws.contributor.json<Transfer[]>(
+        "GET",
+        "/expenses/transfers",
+      );
+      expect(moved.map((t) => [t.date, t.amountCents])).toEqual([
+        ["2026-12-09", 5000],
+      ]);
+    });
   });
 
   test("top-ups need another account in the same currency", async () => {
@@ -547,7 +791,12 @@ describe("duplicates", () => {
         amountCents: 1234,
         place: "Rewe",
         matches: [
-          { id: rewe.id, userId: ws.users.contributor.id, note: "by hand" },
+          {
+            id: rewe.id,
+            userId: ws.users.contributor.id,
+            note: "by hand",
+            pending: false,
+          },
         ],
       },
       {
@@ -556,7 +805,12 @@ describe("duplicates", () => {
         amountCents: 700,
         place: "",
         matches: [
-          { id: unnamed.id, userId: ws.users.contributor.id, note: "" },
+          {
+            id: unnamed.id,
+            userId: ws.users.contributor.id,
+            note: "",
+            pending: false,
+          },
         ],
       },
     ]);
@@ -785,21 +1039,22 @@ describe("duplicates", () => {
 
       expect(blind).toMatchObject({
         format: "sparkasse",
-        rows: 4,
+        rows: 5,
         transfers: 2,
+        pending: 1,
         topUps: false,
-        skipped: 1,
+        skipped: 0,
         from: "2026-11-26",
-        till: "2026-12-05",
+        till: "2026-12-07",
       });
       expect(result).toMatchObject({
         format: "sparkasse",
-        added: 2,
+        added: 3,
         transfers: 2,
         duplicates: 0,
-        skipped: 1,
+        skipped: 0,
       });
-      expect(again).toMatchObject({ added: 0, transfers: 0, duplicates: 4 });
+      expect(again).toMatchObject({ added: 0, transfers: 0, duplicates: 5 });
 
       const moves = await ws.contributor.json<Transfer[]>(
         "GET",
@@ -830,6 +1085,7 @@ describe("duplicates", () => {
       ).toEqual([
         ["2026-11-26", "income", 465488, "Employer GmbH"],
         ["2026-12-01", "expense", 10500, "Florian und Sabrina Semler"],
+        ["2026-12-07", "expense", 2250, "Kita"],
       ]);
     });
 
@@ -908,7 +1164,7 @@ describe("duplicates", () => {
         }),
         201,
       );
-      expect(result).toMatchObject({ added: 2, transfers: 2 });
+      expect(result).toMatchObject({ added: 3, transfers: 2 });
       const moves = await ws.contributor.json<Transfer[]>(
         "GET",
         "/expenses/transfers",

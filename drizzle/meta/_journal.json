@@ -155,6 +155,34 @@
       "when": 1796805667504,
       "tag": "0021_user_avatars",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796809451262,
+      "tag": "0022_crypto_purpose",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796810178412,
+      "tag": "0023_pending_rows",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796811844539,
+      "tag": "0024_etfs",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796812651725,
+      "tag": "0025_etf_prices",
+      "breakpoints": true
     }
   ]
 }

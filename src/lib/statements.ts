@@ -30,6 +30,16 @@ export type StatementRow = {
    */
   transfer: boolean;
   /**
+   * Money moved between the account's everyday money and its crypto (e.g.
+   * Revolut to Revolut X): a transfer within the account.
+   */
+  crypto: boolean;
+  /**
+   * Not completed at the bank yet (pending, or only noted): it may still
+   * change. A later statement's completed row fills in its record.
+   */
+  pending: boolean;
+  /**
    * The IBAN of the other side of the payment; `null` when the row does not
    * say. A row to or from one of the workspace's accounts becomes a transfer
    * with it.
@@ -93,10 +103,12 @@ const isCurrency = (code: string): code is CurrencyCode =>
   (CURRENCIES as readonly string[]).includes(code);
 
 /**
- * Revolut's account statement (CSV export). Only completed rows count; the
- * fee is taken off the amount, and the sign gives the direction. The
+ * Revolut's account statement (CSV export). Completed and pending rows count
+ * (a pending one has no completion date yet); declined or reverted ones do
+ * not. The fee is taken off the amount, and the sign gives the direction. The
  * description (the shop, the sender...) becomes the entry's place. Top-ups
- * bring in money from the household's other accounts, so they are transfers.
+ * bring in money from the household's other accounts, so they are transfers;
+ * Revolut X transfers move money to or from the account's crypto.
  */
 const revolut: Format = {
   id: "revolut",
@@ -111,7 +123,8 @@ const revolut: Format = {
     "State",
   ],
   read(row) {
-    if (row.State !== "COMPLETED") return null;
+    const pending = row.State === "PENDING";
+    if (row.State !== "COMPLETED" && !pending) return null;
     const amount = toCents(row.Amount);
     const fee = toCents(row.Fee || "0");
     const date = (row["Completed Date"] || row["Started Date"] || "").slice(
@@ -131,6 +144,8 @@ const revolut: Format = {
       place: (row.Description ?? "").trim().slice(0, 100),
       details: "",
       transfer: row.Type === "Topup",
+      crypto: row.Type === "REVX_TRANSFER",
+      pending,
       counterpartIban: null,
       startedAt: toMoment(row["Started Date"]),
       completedAt: toMoment(row["Completed Date"]),
@@ -158,8 +173,8 @@ const SENT_AT = /DATUM (\d{2})\.(\d{2})\.(\d{4}), (\d{2})\.(\d{2}) UHR/;
 
 /**
  * Sparkasse's account statement (CSV-CAMT export, `;`-separated, German
- * numbers and dates). Only booked rows count ("Umsatz gebucht"; noted ones
- * may still change). The payee becomes the entry's place, or the booking
+ * numbers and dates). Booked rows ("Umsatz gebucht") and noted ones ("Umsatz
+ * vorgemerkt", which may still change: pending) count. The payee becomes the entry's place, or the booking
  * text when there is none (fees, cash deposits). A transfer's purpose says
  * when it was sent: that moment and its day are the entry's; other rows take
  * their booking day. Rows to or from one of the household's accounts are
@@ -179,7 +194,9 @@ const sparkasse: Format = {
     "Info",
   ],
   read(row) {
-    if ((row.Info ?? "").trim() !== "Umsatz gebucht") return null;
+    const info = (row.Info ?? "").trim();
+    const pending = info === "Umsatz vorgemerkt";
+    if (info !== "Umsatz gebucht" && !pending) return null;
     const amount = germanCents(row.Betrag);
     const currency = (row.Waehrung ?? "").trim().toUpperCase();
     if (amount === null || amount === 0 || !isCurrency(currency)) return null;
@@ -202,6 +219,8 @@ const sparkasse: Format = {
         .trim()
         .slice(0, 200),
       transfer: false,
+      crypto: false,
+      pending,
       counterpartIban: toIban(row["Kontonummer/IBAN"]),
       startedAt: sent ? `${date} ${sent[4]}:${sent[5]}:00` : null,
       completedAt: null,

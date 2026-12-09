@@ -552,6 +552,7 @@ describe("transfers", () => {
       amountCents: 50000,
       currency: "EUR",
       note: "Pocket money",
+      pending: false,
     });
     expect(await ws.viewer.json("GET", "/expenses/transfers")).toEqual([
       created,
@@ -694,7 +695,7 @@ describe("transfers", () => {
       ws.admin.request("PUT", url, { name: "Revolut", purposes });
     for (const [purposes, code] of [
       [[], "errors.accountPurposes"],
-      [["crypto"], "errors.accountPurpose"],
+      [["stocks"], "errors.accountPurpose"],
     ] as const) {
       expect(await codeOf(await put(purposes))).toBe(code);
     }

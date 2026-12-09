@@ -3,6 +3,7 @@ import { cors } from "hono/cors";
 import { csrf } from "hono/csrf";
 import { secureHeaders } from "hono/secure-headers";
 import { createCoinGecko, type PriceSource } from "@/api/coingecko";
+import { createYahoo, type QuoteSource } from "@/api/yahoo";
 import type { Db } from "@/db/client";
 import { today as localToday } from "@/lib/dates";
 import type { CookieOptions } from "@/lib/session-cookie";
@@ -43,6 +44,8 @@ type CreateAppParams = {
   today?: (() => string) | undefined;
   /** Current coin prices and exchange rates; defaults to CoinGecko's public API without a key. */
   prices?: PriceSource | undefined;
+  /** Current ETF prices; defaults to Yahoo Finance's public API. */
+  quotes?: QuoteSource | undefined;
   /** The current time; defaults to the clock. */
   now?: (() => Date) | undefined;
 };
@@ -56,6 +59,7 @@ export function createApp({
   cookie,
   today = localToday,
   prices = createCoinGecko(),
+  quotes = createYahoo(),
   now = () => new Date(),
 }: CreateAppParams) {
   const app = new Hono<AppEnv>();
@@ -84,7 +88,7 @@ export function createApp({
     .route("/", createUserRoutes(db))
     .route("/", createGroupRoutes(db))
     .route("/", createDepositRoutes({ db, today }))
-    .route("/", createEtfRoutes(db))
+    .route("/", createEtfRoutes({ db, quotes, now }))
     .route("/", createCryptoRoutes({ db, prices, now }))
     .route("/", createExpenseRoutes({ db, today }))
     .route("/", createPlaceRoutes(db))

@@ -1,4 +1,5 @@
 import type { CoinPriceMap, PriceSource, RateMap } from "@/api/coingecko";
+import type { FundPrice, QuoteSource } from "@/api/yahoo";
 import { createApp } from "@/app";
 import type { Db } from "@/db/client";
 import type { Account, AuthStatus, Group, PublicUser } from "@/types/responses";
@@ -50,6 +51,32 @@ export function fakePrices(prices: CoinPriceMap = {}, rates: RateMap = {}) {
   };
 }
 
+/**
+ * A quote source instead of Yahoo Finance: `symbols` by ISIN and `prices` by
+ * symbol; anything missing is not found, and a symbol in `failing` throws.
+ * Records the asked ISINs in `searches` and symbols in `calls`.
+ */
+export function fakeQuotes(
+  symbols: Record<string, string> = {},
+  prices: Record<string, FundPrice> = {},
+  failing: string[] = [],
+) {
+  const searches: string[] = [];
+  const calls: string[] = [];
+  const source: QuoteSource = {
+    async findSymbol(isin) {
+      searches.push(isin);
+      return symbols[isin] ?? null;
+    },
+    async price(symbol) {
+      calls.push(symbol);
+      if (failing.includes(symbol)) throw new Error("upstream down");
+      return prices[symbol] ?? null;
+    },
+  };
+  return { source, searches, calls, prices };
+}
+
 /** A clock the test moves forward by hand. */
 export function fakeClock(start = "2026-03-15T12:00:00.000Z") {
   let time = new Date(start).getTime();
@@ -66,6 +93,7 @@ type CreateTestAppParams = {
   origin?: string[];
   secure?: boolean;
   prices?: PriceSource;
+  quotes?: QuoteSource;
   now?: () => Date;
 };
 
@@ -74,6 +102,7 @@ export function createTestApp({
   origin = [ORIGIN],
   secure = false,
   prices = fakePrices().source,
+  quotes = fakeQuotes().source,
   now,
 }: CreateTestAppParams) {
   const { log } = createTestLog();
@@ -85,6 +114,7 @@ export function createTestApp({
     cookie: { secure },
     today: () => TODAY,
     prices,
+    quotes,
     now,
   });
 }

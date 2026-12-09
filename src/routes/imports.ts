@@ -11,7 +11,12 @@ import {
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId } from "@/lib/access";
 import { decodeText } from "@/lib/csv";
-import { findLikeEntries, findLikeTransfers } from "@/lib/lookalikes";
+import {
+  findLikeEntries,
+  findLikeTransfers,
+  findPendingEntries,
+  findPendingTransfers,
+} from "@/lib/lookalikes";
 import { fillUncategorized, placeIdFor } from "@/lib/places";
 import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
@@ -28,6 +33,7 @@ import type {
   AccountPurpose,
   CurrencyCode,
   ImportChoice,
+  ImportMatch,
   ImportPreview,
   ImportResult,
   ImportSuspect,
@@ -153,15 +159,16 @@ const choicesOf = (rows: RoutedRow[]): ImportChoice[] =>
     }))
     .toSorted((a, b) => a.date.localeCompare(b.date));
 
-/** Whether some transfer rows (top-ups) need their other account picked: no IBAN tells it. */
-const needsTopUps = (rows: RoutedRow[]) =>
-  rows.some((r) => r.transfer && r.other === null);
+/** A top-up whose other account is not known yet: no IBAN tells it. */
+const isOpenTopUp = (r: RoutedRow) =>
+  r.transfer && !r.crypto && r.other === null;
+
+/** Whether some transfer rows (top-ups) need their other account picked. */
+const needsTopUps = (rows: RoutedRow[]) => rows.some(isOpenTopUp);
 
 /** The rows with `topUps` as the other account of the transfers without one. */
 const withTopUps = (rows: RoutedRow[], topUps: ImportAccount): RoutedRow[] =>
-  rows.map((r) =>
-    r.transfer && r.other === null ? { ...r, other: topUps } : r,
-  );
+  rows.map((r) => (isOpenTopUp(r) ? { ...r, other: topUps } : r));
 
 /**
  * Bank statements turned into entries. A preview reads a statement and says
@@ -238,8 +245,10 @@ export function createImportRoutes(db: Db) {
    * yet). A row to or from the IBAN of another of the workspace's accounts
    * becomes a transfer with it, which must be in the account's currency
    * (else 400 `errors.importCurrency`); the format's transfer rows (top-ups)
-   * stay transfers, without their other account (see `withTopUps`). The rest
-   * are entries.
+   * stay transfers, without their other account (see `withTopUps`). Crypto
+   * rows (to or from Revolut X) are transfers with the account's own crypto,
+   * which it must be used for (else 400 `errors.importCrypto`). The rest are
+   * entries.
    */
   async function route(
     user: CurrentUser,
@@ -262,7 +271,18 @@ export function createImportRoutes(db: Db) {
               ),
             );
     const byIban = new Map(named.map((a) => [a.iban, a]));
+    if (
+      account &&
+      !account.purposes.includes("crypto") &&
+      statement.rows.some((r) => r.crypto)
+    ) {
+      throw new ApiError(400, "errors.importCrypto");
+    }
     return statement.rows.map((row) => {
+      if (row.crypto) {
+        const own = account && { ...account, purposes: ["crypto" as const] };
+        return { ...row, transfer: true, other: own };
+      }
       const other = byIban.get(row.counterpartIban);
       if (other && other.id !== account?.id) {
         if (account && other.currency !== account.currency) {
@@ -323,26 +343,35 @@ export function createImportRoutes(db: Db) {
     const fresh = rows.filter((r) => !before.has(r.key));
     const entryRows = fresh.filter((r) => !r.transfer);
     const transferRows = fresh.filter((r) => r.other !== null);
-    const [entryMatches, transferMatches] = await Promise.all([
-      findLikeEntries(db, user, entryRows),
-      findLikeTransfers(
-        db,
-        user,
-        transferRows.map((r) => {
-          const [from, to] = endsOf(r, account, r.other!);
-          return {
-            date: r.date,
-            amountCents: r.amountCents,
-            currency: r.currency,
-            fromAccountId: from.id,
-            toAccountId: to.id,
-          };
-        }),
-      ),
-    ]);
+    const transferLooks = transferRows.map((r) => {
+      const [from, to] = endsOf(r, account, r.other!);
+      return {
+        date: r.date,
+        amountCents: r.amountCents,
+        currency: r.currency,
+        fromAccountId: from.id,
+        toAccountId: to.id,
+      };
+    });
+    const [entryMatches, entryPending, transferMatches, transferPending] =
+      await Promise.all([
+        findLikeEntries(db, user, entryRows),
+        findPendingEntries(db, user, account.id, entryRows),
+        findLikeTransfers(db, user, transferLooks),
+        findPendingTransfers(db, user, account.id, transferLooks),
+      ]);
+    // A record both alike and pending is listed once.
+    const both = (alike: ImportMatch[], pending: ImportMatch[]) => [
+      ...alike,
+      ...pending.filter((p) => !alike.some((a) => a.id === p.id)),
+    ];
     const suspects: ImportSuspect[] = [
-      ...entryRows.map((r, i) => [r, entryMatches[i]!] as const),
-      ...transferRows.map((r, i) => [r, transferMatches[i]!] as const),
+      ...entryRows.map(
+        (r, i) => [r, both(entryMatches[i]!, entryPending[i]!)] as const,
+      ),
+      ...transferRows.map(
+        (r, i) => [r, both(transferMatches[i]!, transferPending[i]!)] as const,
+      ),
     ]
       .filter(([, matches]) => matches.length > 0)
       .map(([r, matches]) => ({
@@ -401,6 +430,7 @@ export function createImportRoutes(db: Db) {
           columns: statement.columns,
           rows: rows.length,
           transfers: rows.filter((r) => r.transfer).length,
+          pending: rows.filter((r) => r.pending).length,
           topUps: needsTopUps(routed),
           choices: choicesOf(found.fresh),
           skipped: statement.skipped,
@@ -455,6 +485,30 @@ export function createImportRoutes(db: Db) {
           suspects.filter((s) => !keep.has(s.key)).map((s) => s.key),
         );
         const rows = fresh.filter((r) => !dropped.has(r.key));
+
+        // A left-out row that completes a pending record fills it in instead:
+        // its day, times and fingerprint (so the row counts as imported).
+        const completed = new Set<string>();
+        for (const s of suspects.filter((s) => dropped.has(s.key))) {
+          const match = s.matches.find(
+            (m) => m.pending && !completed.has(m.id),
+          );
+          if (!match) continue;
+          completed.add(match.id);
+          const r = fresh.find((row) => row.key === s.key)!;
+          const filled = { date: r.date, importKey: r.key, pending: r.pending };
+          if (s.transfer) {
+            await db
+              .update(transfers)
+              .set(filled)
+              .where(eq(transfers.id, match.id));
+          } else {
+            await db
+              .update(expenseEntries)
+              .set({ ...filled, ...rowMoments(r) })
+              .where(eq(expenseEntries.id, match.id));
+          }
+        }
         const entryRows = rows.filter((r) => !r.transfer);
         const transferRows = rows.filter((r) => r.transfer);
         // Each row to an account with several purposes says which one: one of them.
@@ -493,6 +547,7 @@ export function createImportRoutes(db: Db) {
                       amountCents: r.amountCents,
                       currency: account.currency,
                       importKey: r.key,
+                      pending: r.pending,
                     };
                   }),
                 )
@@ -527,6 +582,7 @@ export function createImportRoutes(db: Db) {
                     accountId: account.id,
                     placeId: placeIds.get(r.place.toLowerCase())!,
                     importKey: r.key,
+                    pending: r.pending,
                     ...rowMoments(r),
                   })),
                 )
@@ -555,7 +611,12 @@ export function createImportRoutes(db: Db) {
             format: statement.format,
             added: ids.length,
             transfers: moved.length,
-            duplicates: statement.rows.length - ids.length - moved.length,
+            updated: completed.size,
+            duplicates:
+              statement.rows.length -
+              ids.length -
+              moved.length -
+              completed.size,
             skipped: statement.skipped,
             uncategorized: uncategorized.length,
           },

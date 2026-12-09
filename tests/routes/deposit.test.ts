@@ -82,6 +82,7 @@ describe("savings transactions", () => {
 
     const common = {
       currency: "EUR",
+      pending: false,
       accountId: tr.id,
     };
     expect(await ws.viewer.json("GET", "/deposit/transactions")).toEqual([

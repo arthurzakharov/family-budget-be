@@ -1,11 +1,12 @@
 import { Hono } from "hono";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import type { PriceSource } from "@/api/coingecko";
 import type { Db } from "@/db/client";
 import {
   cryptoTransactionType,
   cryptoTransactions,
+  transfers,
   workspaces,
 } from "@/db/schema";
 import { ApiError } from "@/errors";
@@ -14,6 +15,7 @@ import { COINS, enabledCoins } from "@/lib/coins";
 import { defaultCurrency, PRICE_CURRENCIES } from "@/lib/currencies";
 import { freshRates } from "@/lib/rates";
 import { visibleRecord, visibleTo } from "@/lib/records";
+import { savingsTransactions } from "@/lib/savings";
 import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
 import { requireUser } from "@/middleware/auth";
@@ -22,8 +24,11 @@ import type { AppEnv } from "@/types/app-env";
 import type {
   CoinPrices,
   CoinSymbol,
+  CryptoMatch,
   CryptoTransaction,
+  CryptoTransactionType,
   CurrencyCode,
+  SavingsTransaction,
 } from "@/types/responses";
 
 const coin = z.enum(COINS, { error: "errors.coin" });
@@ -46,6 +51,33 @@ const transactionSchema = z.object({
   userId: Schemas.recordUserId,
 });
 
+const linkSchema = z.object({
+  /** The transfer to link; `null` unlinks. */
+  transferId: z.uuid({ error: "errors.recordNotFound" }).nullable(),
+});
+
+/** Trades paid with money: only buys and sells can be linked to a transfer. */
+const TRADES: CryptoTransactionType[] = ["buy", "sell"];
+
+/**
+ * A trade's money in cents: its coins times the price, plus the fee for a buy
+ * (what it cost), less it for a sell (what came in).
+ */
+export const tradeCents = (t: {
+  type: CryptoTransactionType;
+  amount: number;
+  price: number;
+  fee: number;
+}): number =>
+  Math.round((t.amount * t.price + (t.type === "buy" ? t.fee : -t.fee)) * 100);
+
+/** Whether a transfer goes the trade's way: a buy is paid into crypto, a sell's money comes out of it. */
+const fitsTrade = (
+  type: CryptoTransactionType,
+  t: { fromPurpose: string | null; toPurpose: string | null },
+): boolean =>
+  type === "buy" ? t.toPurpose === "crypto" : t.fromPurpose === "crypto";
+
 const columns = {
   id: cryptoTransactions.id,
   userId: cryptoTransactions.userId,
@@ -57,6 +89,7 @@ const columns = {
   price: cryptoTransactions.price,
   fee: cryptoTransactions.fee,
   currency: cryptoTransactions.currency,
+  transferId: cryptoTransactions.transferId,
 };
 
 const NOT_FOUND = "errors.transactionNotFound";
@@ -173,133 +206,254 @@ export function createCryptoRoutes({ db, prices, now }: CryptoRoutesParams) {
     return found;
   }
 
+  /**
+   * Throws unless a trade of `type` can be linked to the transfer: 400
+   * `errors.cryptoLinkType` for a trade that is not a buy or sell,
+   * `errors.recordNotFound` for a transfer the user cannot see and
+   * `errors.cryptoLinkTransfer` for one that does not go the trade's way.
+   */
+  async function assertLinkable(
+    user: CurrentUser,
+    type: CryptoTransactionType,
+    transferId: string,
+  ) {
+    if (!TRADES.includes(type)) {
+      throw new ApiError(400, "errors.cryptoLinkType");
+    }
+    const [found] = await db
+      .select({
+        fromPurpose: transfers.fromPurpose,
+        toPurpose: transfers.toPurpose,
+      })
+      .from(transfers)
+      .where(visibleRecord(transfers, user, transferId));
+    if (!found) throw new ApiError(400, "errors.recordNotFound");
+    if (!fitsTrade(type, found)) {
+      throw new ApiError(400, "errors.cryptoLinkTransfer");
+    }
+  }
+
   const reader = requireUser(db);
   const editor = requireUser(db, { edit: true });
 
-  return new Hono<AppEnv>()
-    .get("/crypto/coins", reader, async (c) =>
-      c.json<CoinSymbol[]>(await coinsOf(c.var.user.workspaceId)),
-    )
-    .put(
-      "/crypto/coins",
-      requireUser(db, { admin: true }),
-      validate("json", coinsSchema),
-      async (c) => {
-        const enabled = [...new Set(c.req.valid("json").enabled)];
+  return (
+    new Hono<AppEnv>()
+      .get("/crypto/coins", reader, async (c) =>
+        c.json<CoinSymbol[]>(await coinsOf(c.var.user.workspaceId)),
+      )
+      .put(
+        "/crypto/coins",
+        requireUser(db, { admin: true }),
+        validate("json", coinsSchema),
+        async (c) => {
+          const enabled = [...new Set(c.req.valid("json").enabled)];
+          await db
+            .update(workspaces)
+            .set({ enabledCoins: enabled })
+            .where(eq(workspaces.id, c.var.user.workspaceId));
+          return c.json<CoinSymbol[]>(enabled);
+        },
+      )
+      .get("/crypto/prices", reader, async (c) => {
+        const stored = await storedPrices(c.var.user.workspaceId);
+        return c.json<CoinPrices>(
+          toCoinPrices(
+            stored.coinPrices,
+            stored.coinPricesCurrency,
+            stored.coinPricesFetchedAt,
+          ),
+        );
+      })
+      .post("/crypto/prices", reader, async (c) => {
+        const workspaceId = c.var.user.workspaceId;
+        const [stored, currency] = await Promise.all([
+          storedPrices(workspaceId),
+          defaultCurrency(db, workspaceId),
+        ]);
+        const coins = enabledCoins(stored.enabledCoins);
+        const fetchedAt = stored.coinPricesFetchedAt;
+        // Prices in another currency (the default has changed since) are of no use.
+        const kept =
+          stored.coinPricesCurrency === currency ? stored.coinPrices : {};
+        // Recently fetched in this currency and covering every traded coin: nothing to ask for.
+        const fresh =
+          stored.coinPricesCurrency === currency &&
+          fetchedAt !== null &&
+          now().getTime() - fetchedAt.getTime() < PRICES_FRESH_MS &&
+          coins.every((coin) => stored.coinPrices?.[coin] !== undefined);
+        if (fresh) {
+          return c.json<CoinPrices>(
+            toCoinPrices(stored.coinPrices, currency, fetchedAt),
+          );
+        }
+        // Coins turned off keep their last price, so old holdings still have one.
+        const merged = {
+          ...kept,
+          ...(await fetchPrices(workspaceId, coins, currency)),
+        };
+        const at = now();
         await db
           .update(workspaces)
-          .set({ enabledCoins: enabled })
-          .where(eq(workspaces.id, c.var.user.workspaceId));
-        return c.json<CoinSymbol[]>(enabled);
-      },
-    )
-    .get("/crypto/prices", reader, async (c) => {
-      const stored = await storedPrices(c.var.user.workspaceId);
-      return c.json<CoinPrices>(
-        toCoinPrices(
-          stored.coinPrices,
-          stored.coinPricesCurrency,
-          stored.coinPricesFetchedAt,
+          .set({
+            coinPrices: merged,
+            coinPricesCurrency: currency,
+            coinPricesFetchedAt: at,
+          })
+          .where(eq(workspaces.id, workspaceId));
+        return c.json<CoinPrices>(toCoinPrices(merged, currency, at));
+      })
+      .get("/crypto/transactions", reader, async (c) =>
+        c.json<CryptoTransaction[]>(
+          (
+            await db
+              .select(columns)
+              .from(cryptoTransactions)
+              .where(visibleTo(cryptoTransactions, c.var.user))
+              .orderBy(cryptoTransactions.date, cryptoTransactions.createdAt)
+          ).map(toTransaction),
         ),
-      );
-    })
-    .post("/crypto/prices", reader, async (c) => {
-      const workspaceId = c.var.user.workspaceId;
-      const [stored, currency] = await Promise.all([
-        storedPrices(workspaceId),
-        defaultCurrency(db, workspaceId),
-      ]);
-      const coins = enabledCoins(stored.enabledCoins);
-      const fetchedAt = stored.coinPricesFetchedAt;
-      // Prices in another currency (the default has changed since) are of no use.
-      const kept =
-        stored.coinPricesCurrency === currency ? stored.coinPrices : {};
-      // Recently fetched in this currency and covering every traded coin: nothing to ask for.
-      const fresh =
-        stored.coinPricesCurrency === currency &&
-        fetchedAt !== null &&
-        now().getTime() - fetchedAt.getTime() < PRICES_FRESH_MS &&
-        coins.every((coin) => stored.coinPrices?.[coin] !== undefined);
-      if (fresh) {
-        return c.json<CoinPrices>(
-          toCoinPrices(stored.coinPrices, currency, fetchedAt),
-        );
-      }
-      // Coins turned off keep their last price, so old holdings still have one.
-      const merged = {
-        ...kept,
-        ...(await fetchPrices(workspaceId, coins, currency)),
-      };
-      const at = now();
-      await db
-        .update(workspaces)
-        .set({
-          coinPrices: merged,
-          coinPricesCurrency: currency,
-          coinPricesFetchedAt: at,
-        })
-        .where(eq(workspaces.id, workspaceId));
-      return c.json<CoinPrices>(toCoinPrices(merged, currency, at));
-    })
-    .get("/crypto/transactions", reader, async (c) =>
-      c.json<CryptoTransaction[]>(
-        (
-          await db
+      )
+      // Money moved to and from accounts' crypto (e.g. to Revolut X), as savings transactions.
+      .get("/crypto/transfers", reader, async (c) =>
+        c.json<SavingsTransaction[]>(
+          await savingsTransactions(
+            db,
+            "crypto",
+            visibleTo(transfers, c.var.user),
+          ),
+        ),
+      )
+      .get("/crypto/matches", reader, async (c) => {
+        const user = c.var.user;
+        const [trades, moves, linked] = await Promise.all([
+          db
             .select(columns)
             .from(cryptoTransactions)
-            .where(visibleTo(cryptoTransactions, c.var.user))
-            .orderBy(cryptoTransactions.date, cryptoTransactions.createdAt)
-        ).map(toTransaction),
-      ),
-    )
-    .post(
-      "/crypto/transactions",
-      editor,
-      validate("json", transactionSchema),
-      async (c) => {
-        const { userId, ...body } = c.req.valid("json");
-        const user = c.var.user;
-        await assertValid(user, body);
-        // Prices and fees are in the default currency; edits keep the transaction's.
-        const currency = await defaultCurrency(db, user.workspaceId);
-        const owner =
-          (await chosenUserId(db, user, userId, body.groupId)) ?? user.id;
-        const [created] = await db
-          .insert(cryptoTransactions)
-          .values({
-            ...body,
-            currency,
-            workspaceId: user.workspaceId,
-            userId: owner,
-          })
-          .returning(columns);
-        return c.json<CryptoTransaction>(toTransaction(created!), 201);
-      },
-    )
-    .put(
-      "/crypto/transactions/:id",
-      editor,
-      validate("json", transactionSchema),
-      async (c) => {
-        const { userId, ...body } = c.req.valid("json");
-        const user = c.var.user;
-        const existing = await findTransaction(user, c.req.param("id"));
-        await assertValid(user, body, existing.coin);
-        // Keeps the user unless the admin picked another one.
-        const owner = await chosenUserId(db, user, userId, body.groupId);
-        const [updated] = await db
-          .update(cryptoTransactions)
-          .set({ ...body, ...(owner && { userId: owner }) })
-          .where(eq(cryptoTransactions.id, existing.id))
-          .returning(columns);
-        return c.json<CryptoTransaction>(toTransaction(updated!));
-      },
-    )
-    .delete("/crypto/transactions/:id", editor, async (c) => {
-      const existing = await findTransaction(c.var.user, c.req.param("id"));
-      await db
-        .delete(cryptoTransactions)
-        .where(eq(cryptoTransactions.id, existing.id));
-      return c.body(null, 204);
-    });
+            .where(
+              and(
+                visibleTo(cryptoTransactions, user),
+                isNull(cryptoTransactions.transferId),
+                inArray(cryptoTransactions.type, TRADES),
+              ),
+            ),
+          db
+            .select({
+              id: transfers.id,
+              date: transfers.date,
+              amountCents: transfers.amountCents,
+              currency: transfers.currency,
+              fromPurpose: transfers.fromPurpose,
+              toPurpose: transfers.toPurpose,
+            })
+            .from(transfers)
+            .where(
+              and(
+                visibleTo(transfers, user),
+                or(
+                  eq(transfers.toPurpose, "crypto"),
+                  eq(transfers.fromPurpose, "crypto"),
+                ),
+              ),
+            ),
+          // A transfer some trade is linked to already is taken.
+          db
+            .selectDistinct({ id: cryptoTransactions.transferId })
+            .from(cryptoTransactions)
+            .where(
+              and(
+                eq(cryptoTransactions.workspaceId, user.workspaceId),
+                isNotNull(cryptoTransactions.transferId),
+              ),
+            ),
+        ]);
+        const taken = new Set(linked.map((l) => l.id));
+        // A cent apart still matches: the exchange rounds the trade's money its own way.
+        return c.json<CryptoMatch[]>(
+          moves
+            .filter((m) => !taken.has(m.id))
+            .flatMap((m) =>
+              trades
+                .filter(
+                  (t) =>
+                    t.date === m.date &&
+                    t.currency === m.currency &&
+                    fitsTrade(t.type, m) &&
+                    Math.abs(tradeCents(t) - m.amountCents) <= 1,
+                )
+                .map((t) => ({ cryptoTransactionId: t.id, transferId: m.id })),
+            ),
+        );
+      })
+      .put(
+        "/crypto/transactions/:id/transfer",
+        editor,
+        validate("json", linkSchema),
+        async (c) => {
+          const user = c.var.user;
+          const existing = await findTransaction(user, c.req.param("id"));
+          const { transferId } = c.req.valid("json");
+          if (transferId !== null) {
+            await assertLinkable(user, existing.type, transferId);
+          }
+          const [updated] = await db
+            .update(cryptoTransactions)
+            .set({ transferId })
+            .where(eq(cryptoTransactions.id, existing.id))
+            .returning(columns);
+          return c.json<CryptoTransaction>(toTransaction(updated!));
+        },
+      )
+      .post(
+        "/crypto/transactions",
+        editor,
+        validate("json", transactionSchema),
+        async (c) => {
+          const { userId, ...body } = c.req.valid("json");
+          const user = c.var.user;
+          await assertValid(user, body);
+          // Prices and fees are in the default currency; edits keep the transaction's.
+          const currency = await defaultCurrency(db, user.workspaceId);
+          const owner =
+            (await chosenUserId(db, user, userId, body.groupId)) ?? user.id;
+          const [created] = await db
+            .insert(cryptoTransactions)
+            .values({
+              ...body,
+              currency,
+              workspaceId: user.workspaceId,
+              userId: owner,
+            })
+            .returning(columns);
+          return c.json<CryptoTransaction>(toTransaction(created!), 201);
+        },
+      )
+      .put(
+        "/crypto/transactions/:id",
+        editor,
+        validate("json", transactionSchema),
+        async (c) => {
+          const { userId, ...body } = c.req.valid("json");
+          const user = c.var.user;
+          const existing = await findTransaction(user, c.req.param("id"));
+          await assertValid(user, body, existing.coin);
+          // Keeps the user unless the admin picked another one.
+          const owner = await chosenUserId(db, user, userId, body.groupId);
+          // A trade of another type no longer fits its transfer.
+          const unlink = body.type !== existing.type && { transferId: null };
+          const [updated] = await db
+            .update(cryptoTransactions)
+            .set({ ...body, ...(owner && { userId: owner }), ...unlink })
+            .where(eq(cryptoTransactions.id, existing.id))
+            .returning(columns);
+          return c.json<CryptoTransaction>(toTransaction(updated!));
+        },
+      )
+      .delete("/crypto/transactions/:id", editor, async (c) => {
+        const existing = await findTransaction(c.var.user, c.req.param("id"));
+        await db
+          .delete(cryptoTransactions)
+          .where(eq(cryptoTransactions.id, existing.id));
+        return c.body(null, 204);
+      })
+  );
 }

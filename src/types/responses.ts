@@ -142,6 +142,35 @@ export type SavingsTransaction = GroupRecord & {
   otherAccountId: string | null;
   otherPurpose: AccountPurpose | null;
   note: string;
+  /** Its transfer was imported before the bank completed it (see `Transfer.pending`). */
+  pending: boolean;
+};
+
+/** An ETF (or other fund) the workspace saves in, as the admin lists it. */
+export type Etf = {
+  id: string;
+  /** Its id on the exchanges, e.g. `IE00B4L5Y983`. */
+  isin: string;
+  name: string;
+  /** Whether some transfer's split names it; then it cannot be deleted. */
+  inUse: boolean;
+  /** The listing prices come from (Yahoo Finance symbol, e.g. `EUNL.DE`); `null` until set or found. */
+  symbol: string | null;
+  /** The listing's last fetched price per unit, in `priceCurrency`; `null` until fetched. */
+  price: number | null;
+  priceCurrency: CurrencyCode | null;
+  /** When `price` was fetched (ISO timestamp); `null` until then. */
+  priceFetchedAt: string | null;
+};
+
+/** How much of a transfer to or from ETF savings went into (or came out of) one fund. */
+export type EtfAllocation = {
+  transferId: string;
+  etfId: string;
+  /** Positive, in cents of the transfer's currency. */
+  amountCents: number;
+  /** Fund units bought or sold; `null` when not entered, and then the part is not valued. */
+  units: number | null;
 };
 
 export type DepositTransactionType = SavingsTransactionType;
@@ -257,6 +286,22 @@ export type CryptoTransaction = GroupRecord & {
   fee: number;
   /** The currency of `price` and `fee`; for now always EUR. */
   currency: CurrencyCode;
+  /**
+   * The transfer that paid for a buy (money into an account's crypto) or took
+   * in a sell's money (out of it); `null`: not linked.
+   */
+  transferId: string | null;
+};
+
+/**
+ * A trade that looks paid by a transfer: a buy and a transfer into crypto (or
+ * a sell and one out of it) on the same day, for the same money (the trade's
+ * coins times price, plus the fee for a buy, less it for a sell). Neither is
+ * linked yet; the user confirms by linking them.
+ */
+export type CryptoMatch = {
+  cryptoTransactionId: string;
+  transferId: string;
 };
 
 export type CategoryKind = "expense" | "income";
@@ -306,6 +351,8 @@ export type ImportPreview = {
    * household.
    */
   transfers: number;
+  /** Of `rows`, those not completed at the bank yet: imported as pending, a later statement fills them in. */
+  pending: number;
   /** Whether there are top-ups, whose account (`transferAccountId`) the import needs. */
   topUps: boolean;
   /**
@@ -314,7 +361,7 @@ export type ImportPreview = {
    * deposit or ETFs. Oldest first.
    */
   choices: ImportChoice[];
-  /** Rows that never become entries (e.g. not completed, or zero). */
+  /** Rows that never become entries (e.g. declined, or zero). */
   skipped: number;
   /** Of `rows`, those imported before, when an account was given; they are left out. */
   duplicates: number;
@@ -357,6 +404,12 @@ export type ImportMatch = {
   /** Who it is of; `null` once that user is deleted. */
   userId: string | null;
   note: string;
+  /**
+   * Imported from a row that was not completed yet: leaving the suspect out
+   * of the import fills this record in from it (its day, times and
+   * fingerprint) instead of adding another.
+   */
+  pending: boolean;
 };
 
 /** A statement row that may already be there (see `ImportPreview.suspects`). */
@@ -382,6 +435,8 @@ export type ImportResult = {
   added: number;
   /** New transfers. */
   transfers: number;
+  /** Pending records completed from rows left out as their duplicates. */
+  updated: number;
   /**
    * Rows left out as duplicates: imported before (into the account, or as
    * transfers into the workspace), or looking like a record already there and
@@ -432,7 +487,7 @@ export type Account = {
  * What an account's money is for: everyday money (`current`, its balance and
  * entries), the interest-bearing deposit or ETF savings.
  */
-export type AccountPurpose = "current" | "deposit" | "etf";
+export type AccountPurpose = "current" | "deposit" | "etf" | "crypto";
 
 /**
  * Money moved between the household's accounts and their purposes (a
@@ -453,6 +508,8 @@ export type Transfer = GroupRecord & {
   /** Accounts on either side are in this currency. */
   currency: CurrencyCode;
   note: string;
+  /** Imported from a statement row not completed at the bank yet; a later statement fills it in. */
+  pending: boolean;
 };
 
 /** One expense or income. */
@@ -487,6 +544,8 @@ export type ExpenseEntry = GroupRecord & {
   completedAt: string;
   /** Whether `startedAt` and `completedAt` have exact times: given by hand, or by the bank statement. */
   hasTime: boolean;
+  /** Imported from a statement row not completed at the bank yet; a later statement fills it in. */
+  pending: boolean;
 };
 
 /** How often a planned payment repeats, in months. */

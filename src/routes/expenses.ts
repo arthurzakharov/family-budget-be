@@ -72,6 +72,7 @@ const columns = {
   startedAt: expenseEntries.startedAt,
   completedAt: expenseEntries.completedAt,
   hasTime: expenseEntries.hasTime,
+  pending: expenseEntries.pending,
 };
 
 /**

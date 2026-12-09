@@ -97,6 +97,7 @@ const entryColumns = {
   startedAt: expenseEntries.startedAt,
   completedAt: expenseEntries.completedAt,
   hasTime: expenseEntries.hasTime,
+  pending: expenseEntries.pending,
 };
 
 const NOT_FOUND = "errors.plannedPaymentNotFound";

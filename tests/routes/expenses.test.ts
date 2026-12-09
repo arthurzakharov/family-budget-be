@@ -205,6 +205,7 @@ describe("expense entries", () => {
       startedAt: "2026-01-01 12:00:00",
       completedAt: "2026-01-01 12:00:00",
       hasTime: false,
+      pending: false,
     });
     expect(await ws.viewer.json("GET", "/expenses/entries")).toEqual([mine]);
     expect(

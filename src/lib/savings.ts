@@ -26,6 +26,7 @@ export async function savingsTransactions(
       amountCents: transfers.amountCents,
       currency: transfers.currency,
       note: transfers.note,
+      pending: transfers.pending,
       fromAccountId: transfers.fromAccountId,
       fromPurpose: transfers.fromPurpose,
       toAccountId: transfers.toAccountId,

@@ -1,11 +1,12 @@
 import { Hono } from "hono";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sum } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
 import {
   accountIcons,
   accountPurpose,
   accounts,
+  etfAllocations,
   transfers,
   moneySource,
 } from "@/db/schema";
@@ -142,6 +143,7 @@ const transferColumns = {
   amountCents: transfers.amountCents,
   currency: transfers.currency,
   note: transfers.note,
+  pending: transfers.pending,
 };
 
 const ACCOUNT_NOT_FOUND = "errors.accountNotFound";
@@ -221,6 +223,32 @@ export function createAccountRoutes(db: Db) {
   }
 
   /** Throws unless the group and accounts are usable; answers with the transfer's currency. */
+  /**
+   * A transfer's ETF split (see `etfAllocations`) as it is edited: gone once
+   * the transfer no longer moves money into or out of ETFs; 400
+   * `errors.etfSplitExceeds` when its new amount is less than the split.
+   */
+  async function keepEtfSplit(
+    id: string,
+    body: {
+      fromPurpose: string | null;
+      toPurpose: string | null;
+      amountCents: number;
+    },
+  ) {
+    if (body.fromPurpose !== "etf" && body.toPurpose !== "etf") {
+      await db.delete(etfAllocations).where(eq(etfAllocations.transferId, id));
+      return;
+    }
+    const [split] = await db
+      .select({ total: sum(etfAllocations.amountCents).mapWith(Number) })
+      .from(etfAllocations)
+      .where(eq(etfAllocations.transferId, id));
+    if ((split?.total ?? 0) > body.amountCents) {
+      throw new ApiError(400, "errors.etfSplitExceeds");
+    }
+  }
+
   async function assertValidTransfer(
     user: CurrentUser,
     body: {
@@ -428,6 +456,7 @@ export function createAccountRoutes(db: Db) {
         const currency = await assertValidTransfer(user, body);
         // Keeps the user unless the admin picked another one.
         const owner = await chosenUserId(db, user, userId, body.groupId);
+        await keepEtfSplit(existing.id, body);
         const [updated] = await db
           .update(transfers)
           .set({ ...body, currency, ...(owner && { userId: owner }) })

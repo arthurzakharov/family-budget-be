@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { CURRENCIES } from "@/lib/currencies";
 import { toIban } from "@/lib/iban";
+import { toIsin } from "@/lib/isin";
 
 export const MIN_PASSWORD_LENGTH = 6;
 
@@ -25,6 +26,18 @@ export const iban = z
     const valid = toIban(value);
     if (valid === null)
       ctx.addIssue({ code: "custom", message: "errors.iban" });
+    return valid;
+  });
+
+/** A fund's ISIN, spaces and case not mattering (see `toIsin`). */
+export const isin = z
+  .string({ error: "errors.isin" })
+  .transform((value, ctx) => {
+    const valid = toIsin(value);
+    if (valid === null) {
+      ctx.addIssue({ code: "custom", message: "errors.isin" });
+      return z.NEVER;
+    }
     return valid;
   });
 
