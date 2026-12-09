@@ -3,7 +3,7 @@ import type { Db } from "@/db/client";
 import type {
   Account,
   ErrorResponse,
-  ExpenseEntry,
+  Transaction,
   PlannedPayment,
   SavingsGoal,
   UpcomingPayment,
@@ -65,11 +65,8 @@ describe("planned payments", () => {
     });
 
     // Reading twice must not make the entries twice.
-    await ws.contributor.json("GET", "/expenses/entries");
-    const entries = await ws.viewer.json<ExpenseEntry[]>(
-      "GET",
-      "/expenses/entries",
-    );
+    await ws.contributor.json("GET", "/transactions");
+    const entries = await ws.viewer.json<Transaction[]>("GET", "/transactions");
     expect(entries.map((e) => e.date)).toEqual(["2026-01-31", "2026-02-28"]);
     expect(entries[0]).toMatchObject({
       userId: ws.users.contributor.id,
@@ -81,7 +78,7 @@ describe("planned payments", () => {
       needsConfirmation: false,
     });
     // Other groups see nothing.
-    expect(await ws.other.json("GET", "/expenses/entries")).toEqual([]);
+    expect(await ws.other.json("GET", "/transactions")).toEqual([]);
   });
 
   test("upcoming payments start after the last entry made", async () => {
@@ -132,9 +129,9 @@ describe("planned payments", () => {
       payment(ws, ws.g1.id, { amountCents: 95000 }),
     );
 
-    const entries = await ws.contributor.json<ExpenseEntry[]>(
+    const entries = await ws.contributor.json<Transaction[]>(
       "GET",
-      "/expenses/entries",
+      "/transactions",
     );
     expect(entries.map((e) => e.amountCents)).toEqual([90000, 90000]);
     const [next] = await ws.contributor.json<UpcomingPayment[]>(
@@ -159,7 +156,7 @@ describe("planned payments", () => {
       ),
     ).toEqual([]);
     expect(
-      await ws.contributor.json<ExpenseEntry[]>("GET", "/expenses/entries"),
+      await ws.contributor.json<Transaction[]>("GET", "/transactions"),
     ).toHaveLength(2);
   });
 
@@ -179,6 +176,8 @@ describe("planned payments", () => {
       [{ intervalMonths: 2 }, "errors.interval"],
       [{ endDate: "2026-01-01" }, "errors.endDate"],
       [{ source: "card" }, "errors.moneySource"],
+      // Bank money needs a bank account, not cash.
+      [{ source: "bank" }, "errors.accountKind"],
       [{ categoryId: "nope" }, "errors.category"],
       [{ groupId: ws.g2.id }, "errors.group"],
     ];
@@ -210,7 +209,7 @@ describe("notifications", () => {
       201,
     );
 
-    const [notice] = await ws.contributor.json<ExpenseEntry[]>(
+    const [notice] = await ws.contributor.json<Transaction[]>(
       "GET",
       "/notifications",
     );
@@ -220,9 +219,9 @@ describe("notifications", () => {
       needsConfirmation: true,
     });
 
-    const confirmed = await ws.contributor.json<ExpenseEntry>(
+    const confirmed = await ws.contributor.json<Transaction>(
       "PUT",
-      `/expenses/entries/${notice!.id}/confirm`,
+      `/transactions/${notice!.id}/confirm`,
       { amountCents: 7250 },
     );
     expect(confirmed).toMatchObject({
@@ -230,27 +229,25 @@ describe("notifications", () => {
       needsConfirmation: false,
     });
     await ws.contributor.request("POST", "/notifications/dismiss", {
-      entryIds: [notice!.id],
+      transactionIds: [notice!.id],
     });
 
     expect(await ws.contributor.json("GET", "/notifications")).toEqual([]);
     // The viewer still has it, already confirmed, and only closes it.
-    const [theirs] = await ws.viewer.json<ExpenseEntry[]>(
+    const [theirs] = await ws.viewer.json<Transaction[]>(
       "GET",
       "/notifications",
     );
     expect(theirs).toMatchObject({ id: notice!.id, needsConfirmation: false });
     expect(
       (
-        await ws.viewer.request(
-          "PUT",
-          `/expenses/entries/${notice!.id}/confirm`,
-          { amountCents: 1 },
-        )
+        await ws.viewer.request("PUT", `/transactions/${notice!.id}/confirm`, {
+          amountCents: 1,
+        })
       ).status,
     ).toBe(403);
     await ws.viewer.request("POST", "/notifications/dismiss", {
-      entryIds: [notice!.id],
+      transactionIds: [notice!.id],
     });
     expect(await ws.viewer.json("GET", "/notifications")).toEqual([]);
     // Users of other groups never see it.

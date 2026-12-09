@@ -1,32 +1,23 @@
 import { Hono } from "hono";
-import { and, eq, sum } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
 import {
   accountIcons,
   accountPurpose,
   accounts,
-  etfAllocations,
-  transfers,
   moneySource,
 } from "@/db/schema";
 import { ApiError } from "@/errors";
-import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
+import { recordId } from "@/lib/access";
 import { accountBalances, usedAccounts, usedPurposes } from "@/lib/accounts";
 import { recordCurrency } from "@/lib/currencies";
 import { ICON_HEADERS, iconSchema, iconType } from "@/lib/icons";
-import { visibleRecord, visibleTo } from "@/lib/records";
 import * as Schemas from "@/lib/schemas";
-import type { CurrentUser } from "@/lib/sessions";
 import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
-import type {
-  Account,
-  AccountPurpose,
-  Transfer,
-  CurrencyCode,
-} from "@/types/responses";
+import type { Account, AccountPurpose } from "@/types/responses";
 
 const purpose = z.enum(accountPurpose.enumValues, {
   error: "errors.accountPurpose",
@@ -58,69 +49,6 @@ const newAccountSchema = accountSchema.extend({
   currency: Schemas.currency,
 });
 
-/** A side's purpose; `null` without its account (outside the books). */
-const sidePurpose = purpose.nullish().transform((value) => value ?? null);
-
-/** Checks one side: an account needs its purpose (400 `errors.accountPurpose` at `path`); outside the books has none. */
-function withPurpose(
-  accountId: string | null,
-  purpose: AccountPurpose | null,
-  ctx: z.RefinementCtx<unknown>,
-  path: string,
-): AccountPurpose | null {
-  if (accountId === null) return null;
-  if (purpose === null) {
-    ctx.addIssue({
-      code: "custom",
-      message: "errors.accountPurpose",
-      path: [path],
-    });
-  }
-  return purpose;
-}
-
-/**
- * Each side is an account and one of its purposes, or outside the books
- * (money from before the records, or gone out of them); at least one side is
- * an account, and the two differ.
- */
-const transferSchema = z
-  .object({
-    groupId: Schemas.groupId,
-    date: Schemas.date(),
-    fromAccountId: Schemas.sideAccountId,
-    fromPurpose: sidePurpose,
-    toAccountId: Schemas.sideAccountId,
-    toPurpose: sidePurpose,
-    amountCents: Schemas.amountCents,
-    currency: Schemas.currency,
-    note: Schemas.note,
-    userId: Schemas.recordUserId,
-  })
-  .transform((t, ctx) => {
-    const fromPurpose = withPurpose(
-      t.fromAccountId,
-      t.fromPurpose,
-      ctx,
-      "fromPurpose",
-    );
-    const toPurpose = withPurpose(t.toAccountId, t.toPurpose, ctx, "toPurpose");
-    if (t.fromAccountId === null && t.toAccountId === null) {
-      ctx.addIssue({
-        code: "custom",
-        message: "errors.account",
-        path: ["toAccountId"],
-      });
-    } else if (t.fromAccountId === t.toAccountId && fromPurpose === toPurpose) {
-      ctx.addIssue({
-        code: "custom",
-        message: "errors.sameTransferSide",
-        path: ["toAccountId"],
-      });
-    }
-    return { ...t, fromPurpose, toPurpose };
-  });
-
 const accountColumns = {
   id: accounts.id,
   kind: accounts.kind,
@@ -133,30 +61,12 @@ const accountColumns = {
   purposes: accounts.purposes,
 };
 
-const transferColumns = {
-  id: transfers.id,
-  userId: transfers.userId,
-  groupId: transfers.groupId,
-  date: transfers.date,
-  fromAccountId: transfers.fromAccountId,
-  fromPurpose: transfers.fromPurpose,
-  toAccountId: transfers.toAccountId,
-  toPurpose: transfers.toPurpose,
-  amountCents: transfers.amountCents,
-  currency: transfers.currency,
-  note: transfers.note,
-  pending: transfers.pending,
-};
-
 const ACCOUNT_NOT_FOUND = "errors.accountNotFound";
-const TRANSFER_NOT_FOUND = "errors.recordNotFound";
 
 /**
- * Accounts (bank accounts and cash) with their purposes, and the transfers
- * between them (see `transferSchema`). Everyone reads the accounts with their balances (see
- * `accountBalances`), only the admin adds, edits and deletes them; an
- * account a record uses cannot be deleted. Transfers work like other group records: everyone reads
- * them, non-viewers change them, both only within the user's groups.
+ * Accounts (bank accounts and cash) with their purposes. Everyone reads them
+ * with their balances (see `accountBalances`), only the admin adds, edits and
+ * deletes them; an account a record uses cannot be deleted.
  */
 export function createAccountRoutes(db: Db) {
   /** The workspace's accounts, with their balances. */
@@ -228,68 +138,8 @@ export function createAccountRoutes(db: Db) {
     }
   }
 
-  async function findTransfer(user: CurrentUser, id: string) {
-    const [found] = await db
-      .select(transferColumns)
-      .from(transfers)
-      .where(visibleRecord(transfers, user, recordId(id, TRANSFER_NOT_FOUND)));
-    if (!found) throw new ApiError(404, TRANSFER_NOT_FOUND);
-    return found;
-  }
-
-  /** Throws unless the group and accounts are usable; answers with the transfer's currency. */
-  /**
-   * A transfer's ETF split (see `etfAllocations`) as it is edited: gone once
-   * the transfer no longer moves money into or out of ETFs; 400
-   * `errors.etfSplitExceeds` when its new amount is less than the split.
-   */
-  async function keepEtfSplit(
-    id: string,
-    body: {
-      fromPurpose: string | null;
-      toPurpose: string | null;
-      amountCents: number;
-    },
-  ) {
-    if (body.fromPurpose !== "etf" && body.toPurpose !== "etf") {
-      await db.delete(etfAllocations).where(eq(etfAllocations.transferId, id));
-      return;
-    }
-    const [split] = await db
-      .select({ total: sum(etfAllocations.amountCents).mapWith(Number) })
-      .from(etfAllocations)
-      .where(eq(etfAllocations.transferId, id));
-    if ((split?.total ?? 0) > body.amountCents) {
-      throw new ApiError(400, "errors.etfSplitExceeds");
-    }
-  }
-
-  async function assertValidTransfer(
-    user: CurrentUser,
-    body: {
-      groupId: string;
-      fromAccountId: string | null;
-      fromPurpose: AccountPurpose | null;
-      toAccountId: string | null;
-      toPurpose: AccountPurpose | null;
-      currency?: CurrencyCode | undefined;
-    },
-  ): Promise<CurrencyCode> {
-    await assertUsableGroup(db, user, body.groupId);
-    // Without rates yet, money cannot change currency on the way.
-    return recordCurrency(db, {
-      workspaceId: user.workspaceId,
-      sides: [
-        { accountId: body.fromAccountId, purpose: body.fromPurpose ?? "" },
-        { accountId: body.toAccountId, purpose: body.toPurpose ?? "" },
-      ],
-      requested: body.currency,
-    });
-  }
-
   const admin = requireUser(db, { admin: true });
   const reader = requireUser(db);
-  const editor = requireUser(db, { edit: true });
 
   return new Hono<AppEnv>()
     .get("/expenses/accounts", reader, async (c) =>
@@ -431,62 +281,6 @@ export function createAccountRoutes(db: Db) {
       );
       if (found.inUse) throw new ApiError(400, "errors.accountInUse");
       await db.delete(accounts).where(eq(accounts.id, found.id));
-      return c.body(null, 204);
-    })
-    .get("/expenses/transfers", reader, async (c) =>
-      c.json<Transfer[]>(
-        await db
-          .select(transferColumns)
-          .from(transfers)
-          .where(visibleTo(transfers, c.var.user))
-          .orderBy(transfers.date, transfers.createdAt),
-      ),
-    )
-    .post(
-      "/expenses/transfers",
-      editor,
-      validate("json", transferSchema),
-      async (c) => {
-        const { userId, ...body } = c.req.valid("json");
-        const user = c.var.user;
-        const currency = await assertValidTransfer(user, body);
-        const owner =
-          (await chosenUserId(db, user, userId, body.groupId)) ?? user.id;
-        const [created] = await db
-          .insert(transfers)
-          .values({
-            ...body,
-            currency,
-            workspaceId: user.workspaceId,
-            userId: owner,
-          })
-          .returning(transferColumns);
-        return c.json<Transfer>(created!, 201);
-      },
-    )
-    .put(
-      "/expenses/transfers/:id",
-      editor,
-      validate("json", transferSchema),
-      async (c) => {
-        const { userId, ...body } = c.req.valid("json");
-        const user = c.var.user;
-        const existing = await findTransfer(user, c.req.param("id"));
-        const currency = await assertValidTransfer(user, body);
-        // Keeps the user unless the admin picked another one.
-        const owner = await chosenUserId(db, user, userId, body.groupId);
-        await keepEtfSplit(existing.id, body);
-        const [updated] = await db
-          .update(transfers)
-          .set({ ...body, currency, ...(owner && { userId: owner }) })
-          .where(eq(transfers.id, existing.id))
-          .returning(transferColumns);
-        return c.json<Transfer>(updated!);
-      },
-    )
-    .delete("/expenses/transfers/:id", editor, async (c) => {
-      const existing = await findTransfer(c.var.user, c.req.param("id"));
-      await db.delete(transfers).where(eq(transfers.id, existing.id));
       return c.body(null, 204);
     });
 }

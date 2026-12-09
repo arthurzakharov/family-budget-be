@@ -4,11 +4,10 @@ import type {
   Account,
   CryptoTransaction,
   ErrorResponse,
-  ExpenseEntry,
+  Transaction,
   RecordsDeleted,
-  Transfer,
 } from "@/types/responses";
-import { setupWorkspace } from "@tests/helpers/api";
+import { setupWorkspace, sides } from "@tests/helpers/api";
 import { createTestDb } from "@tests/helpers/db";
 
 let db: Db;
@@ -34,9 +33,9 @@ async function withRecords(ws: Ws) {
     201,
   );
   const move = (date: string, from: string | null, to: string) =>
-    ws.contributor.json<Transfer>(
+    ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       {
         groupId: ws.g1.id,
         date,
@@ -49,16 +48,15 @@ async function withRecords(ws: Ws) {
       201,
     );
   const entry = (date: string) =>
-    ws.contributor.json<ExpenseEntry>(
+    ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/entries",
+      "/transactions",
       {
         groupId: ws.g1.id,
         categoryId: "groceries",
         date,
         amountCents: 1234,
-        source: "cash",
-        accountId: ws.cash.id,
+        ...sides("expense", ws.cash.id),
       },
       201,
     );
@@ -89,11 +87,9 @@ async function withRecords(ws: Ws) {
 }
 
 const remaining = async (ws: Ws) => ({
-  transfers: (await ws.admin.json<Transfer[]>("GET", "/expenses/transfers"))
+  transactions: (await ws.admin.json<Transaction[]>("GET", "/transactions"))
     .map((t) => t.id)
     .toSorted(),
-  entries: (await ws.admin.json<ExpenseEntry[]>("GET", "/expenses/entries"))
-    .length,
   trades: (
     await ws.admin.json<CryptoTransaction[]>("GET", "/crypto/transactions")
   ).length,
@@ -135,8 +131,8 @@ describe("deleting records in bulk", () => {
     await withRecords(elsewhere);
     const remove = (body: object) =>
       ws.admin.json<RecordsDeleted>("POST", "/records/delete", body);
-    const ids = (...transfers: Transfer[]) =>
-      transfers.map((t) => t.id).toSorted();
+    const ids = (...transactions: Transaction[]) =>
+      transactions.map((t) => t.id).toSorted();
 
     // The deposit's in January: its transfer and the one on to ETFs.
     expect(
@@ -145,41 +141,39 @@ describe("deleting records in bulk", () => {
         from: "2026-01-01",
         till: "2026-01-31",
       }),
-    ).toEqual({ entries: 0, transfers: 2, cryptoTransactions: 0 });
+    ).toEqual({ transactions: 2, cryptoTransactions: 0 });
     expect(await remaining(ws)).toEqual({
-      transfers: ids(records.moneyFlow, records.etf, records.crypto),
-      entries: 2,
+      transactions: ids(
+        records.moneyFlow,
+        records.etf,
+        records.crypto,
+        ...records.entries,
+      ),
       trades: 2,
     });
 
-    // All money flow: its entries and the transfer from cash.
+    // All money flow: the expenses and the transfer from cash.
     expect(await remove({ kinds: ["moneyFlow"], from: null })).toEqual({
-      entries: 2,
-      transfers: 1,
+      transactions: 3,
       cryptoTransactions: 0,
     });
     // Crypto until February: one trade and the transfer to crypto.
     expect(await remove({ kinds: ["crypto"], till: "2026-02-01" })).toEqual({
-      entries: 0,
-      transfers: 1,
+      transactions: 1,
       cryptoTransactions: 1,
     });
     expect(await remaining(ws)).toEqual({
-      transfers: ids(records.etf),
-      entries: 0,
+      transactions: ids(records.etf),
       trades: 1,
     });
 
     expect(
       await remove({ kinds: ["etf", "crypto", "deposit", "moneyFlow"] }),
-    ).toEqual({ entries: 0, transfers: 1, cryptoTransactions: 1 });
-    expect(await remaining(ws)).toEqual({
-      transfers: [],
-      entries: 0,
-      trades: 0,
-    });
+    ).toEqual({ transactions: 1, cryptoTransactions: 1 });
+    expect(await remaining(ws)).toEqual({ transactions: [], trades: 0 });
     // The other workspace keeps everything.
-    expect(await remaining(elsewhere)).toMatchObject({ entries: 2, trades: 2 });
-    expect((await remaining(elsewhere)).transfers).toHaveLength(5);
+    const kept = await remaining(elsewhere);
+    expect(kept.transactions).toHaveLength(7);
+    expect(kept.trades).toBe(2);
   });
 });

@@ -1,6 +1,6 @@
 import { and, eq, gte, inArray, lte, or } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { expenseEntries, places, transfers } from "@/db/schema";
+import { places, transactions } from "@/db/schema";
 import { daysBefore } from "@/lib/dates";
 import { visibleTo } from "@/lib/records";
 import type { CurrentUser } from "@/lib/sessions";
@@ -60,9 +60,9 @@ const mayComplete = (recordDate: string, lookDate: string) =>
   recordDate <= lookDate && recordDate >= daysBefore(lookDate, PENDING_DAYS);
 
 /**
- * For each of `looks`, the entries the user may see that have its day, kind,
- * place and amount: maybe the same payment, added by hand or by another
- * statement.
+ * For each of `looks`, the income or expenses the user may see that have its
+ * day, kind, place and amount: maybe the same payment, added by hand or by
+ * another statement.
  */
 export async function findLikeEntries(
   db: Db,
@@ -72,24 +72,24 @@ export async function findLikeEntries(
   if (looks.length === 0) return [];
   const found = await db
     .select({
-      id: expenseEntries.id,
-      userId: expenseEntries.userId,
-      date: expenseEntries.date,
-      kind: expenseEntries.kind,
-      amountCents: expenseEntries.amountCents,
-      currency: expenseEntries.currency,
-      note: expenseEntries.note,
-      pending: expenseEntries.pending,
+      id: transactions.id,
+      userId: transactions.userId,
+      date: transactions.date,
+      kind: transactions.kind,
+      amountCents: transactions.amountCents,
+      currency: transactions.currency,
+      note: transactions.note,
+      pending: transactions.pending,
       place: places.name,
     })
-    .from(expenseEntries)
-    .leftJoin(places, eq(places.id, expenseEntries.placeId))
+    .from(transactions)
+    .leftJoin(places, eq(places.id, transactions.placeId))
     .where(
       and(
-        visibleTo(expenseEntries, user),
-        inArray(expenseEntries.date, unique(looks.map((l) => l.date))),
+        visibleTo(transactions, user),
+        inArray(transactions.date, unique(looks.map((l) => l.date))),
         inArray(
-          expenseEntries.amountCents,
+          transactions.amountCents,
           unique(looks.map((l) => l.amountCents)),
         ),
       ),
@@ -110,9 +110,7 @@ export async function findLikeEntries(
 
 /**
  * For each of `looks`, the transfers the user may see that move its amount
- * between the same two accounts, the same way, on its day. A side outside
- * the books matches any account: whoever added it by hand did not say where
- * the money came from or went.
+ * between the same two accounts, the same way, on its day.
  */
 export async function findLikeTransfers(
   db: Db,
@@ -122,21 +120,21 @@ export async function findLikeTransfers(
   if (looks.length === 0) return [];
   const found = await db
     .select({
-      id: transfers.id,
-      userId: transfers.userId,
-      date: transfers.date,
-      amountCents: transfers.amountCents,
-      currency: transfers.currency,
-      fromAccountId: transfers.fromAccountId,
-      toAccountId: transfers.toAccountId,
-      note: transfers.note,
-      pending: transfers.pending,
+      id: transactions.id,
+      userId: transactions.userId,
+      date: transactions.date,
+      amountCents: transactions.amountCents,
+      currency: transactions.currency,
+      fromAccountId: transactions.fromAccountId,
+      toAccountId: transactions.toAccountId,
+      note: transactions.note,
+      pending: transactions.pending,
     })
-    .from(transfers)
+    .from(transactions)
     .where(
       and(
-        visibleTo(transfers, user),
-        inArray(transfers.date, unique(looks.map((l) => l.date))),
+        visibleTo(transactions, user),
+        inArray(transactions.date, unique(looks.map((l) => l.date))),
       ),
     );
   return looks.map((look) =>
@@ -146,8 +144,8 @@ export async function findLikeTransfers(
           t.date === look.date &&
           t.amountCents === look.amountCents &&
           t.currency === look.currency &&
-          (t.fromAccountId ?? look.fromAccountId) === look.fromAccountId &&
-          (t.toAccountId ?? look.toAccountId) === look.toAccountId,
+          t.fromAccountId === look.fromAccountId &&
+          t.toAccountId === look.toAccountId,
       )
       .map(toMatch),
   );
@@ -168,25 +166,28 @@ export async function findPendingEntries(
   const { from, till } = pendingWindow(looks.map((l) => l.date));
   const found = await db
     .select({
-      id: expenseEntries.id,
-      userId: expenseEntries.userId,
-      date: expenseEntries.date,
-      kind: expenseEntries.kind,
-      amountCents: expenseEntries.amountCents,
-      currency: expenseEntries.currency,
-      note: expenseEntries.note,
-      pending: expenseEntries.pending,
+      id: transactions.id,
+      userId: transactions.userId,
+      date: transactions.date,
+      kind: transactions.kind,
+      amountCents: transactions.amountCents,
+      currency: transactions.currency,
+      note: transactions.note,
+      pending: transactions.pending,
       place: places.name,
     })
-    .from(expenseEntries)
-    .leftJoin(places, eq(places.id, expenseEntries.placeId))
+    .from(transactions)
+    .leftJoin(places, eq(places.id, transactions.placeId))
     .where(
       and(
-        visibleTo(expenseEntries, user),
-        eq(expenseEntries.accountId, accountId),
-        eq(expenseEntries.pending, true),
-        gte(expenseEntries.date, from),
-        lte(expenseEntries.date, till),
+        visibleTo(transactions, user),
+        or(
+          eq(transactions.fromAccountId, accountId),
+          eq(transactions.toAccountId, accountId),
+        ),
+        eq(transactions.pending, true),
+        gte(transactions.date, from),
+        lte(transactions.date, till),
       ),
     );
   return looks.map((look) =>
@@ -219,27 +220,27 @@ export async function findPendingTransfers(
   const { from, till } = pendingWindow(looks.map((l) => l.date));
   const found = await db
     .select({
-      id: transfers.id,
-      userId: transfers.userId,
-      date: transfers.date,
-      amountCents: transfers.amountCents,
-      currency: transfers.currency,
-      fromAccountId: transfers.fromAccountId,
-      toAccountId: transfers.toAccountId,
-      note: transfers.note,
-      pending: transfers.pending,
+      id: transactions.id,
+      userId: transactions.userId,
+      date: transactions.date,
+      amountCents: transactions.amountCents,
+      currency: transactions.currency,
+      fromAccountId: transactions.fromAccountId,
+      toAccountId: transactions.toAccountId,
+      note: transactions.note,
+      pending: transactions.pending,
     })
-    .from(transfers)
+    .from(transactions)
     .where(
       and(
-        visibleTo(transfers, user),
-        eq(transfers.pending, true),
+        visibleTo(transactions, user),
+        eq(transactions.pending, true),
         or(
-          eq(transfers.fromAccountId, accountId),
-          eq(transfers.toAccountId, accountId),
+          eq(transactions.fromAccountId, accountId),
+          eq(transactions.toAccountId, accountId),
         ),
-        gte(transfers.date, from),
-        lte(transfers.date, till),
+        gte(transactions.date, from),
+        lte(transactions.date, till),
       ),
     );
   return looks.map((look) =>

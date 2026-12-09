@@ -1,6 +1,7 @@
 # Log in first (auth.http). Money is in euro cents.
 @groupId = 00000000-0000-0000-0000-000000000000
 @accountId = 00000000-0000-0000-0000-000000000000
+@savingsAccountId = 00000000-0000-0000-0000-000000000000
 
 ### Deposit transactions: transfers to and from accounts' "deposit" purpose (add them as transfers, below)
 GET {{host}}/deposit/transactions
@@ -37,15 +38,15 @@ Content-Type: application/json
 ### Expense categories
 GET {{host}}/expenses/categories
 
-### Expense entries
-GET {{host}}/expenses/entries
+### Transactions (income, expenses and transfers)
+GET {{host}}/transactions
 
-### Add an expense
-POST {{host}}/expenses/entries
+### Add an expense: from an account's everyday money to the outside world (a place)
+POST {{host}}/transactions
 Origin: {{origin}}
 Content-Type: application/json
 
-{ "groupId": "{{groupId}}", "categoryId": "groceries", "date": "2026-01-01", "amountCents": 4250, "note": "Weekly shop" }
+{ "groupId": "{{groupId}}", "categoryId": "groceries", "date": "2026-01-01", "amountCents": 4250, "fromAccountId": "{{accountId}}", "fromPurpose": "current", "toAccountId": null, "place": "Rewe", "note": "Weekly shop" }
 
 ### Accounts (bank and cash)
 GET {{host}}/expenses/accounts
@@ -88,16 +89,14 @@ Content-Type: application/json
 
 { "name": "Trade Republic", "purposes": ["deposit", "etf"] }
 
-### Transfers
-GET {{host}}/expenses/transfers
-
-### Put money into the deposit from outside the books, e.g. before the statements start (admins also send "userId")
-# A side without an account (null) is outside the books; with one, it names one of the account's purposes.
-POST {{host}}/expenses/transfers
+### Put money into the deposit from an account's everyday money (admins also send "userId")
+# Each side names an account and one of its purposes; a side without an account (null) is the outside world.
+# Money before an account's opening day does not change its everyday balance, so older savings can come from it too.
+POST {{host}}/transactions
 Origin: {{origin}}
 Content-Type: application/json
 
-{ "groupId": "{{groupId}}", "date": "2026-07-01", "fromAccountId": null, "toAccountId": "{{accountId}}", "toPurpose": "deposit", "amountCents": 100000 }
+{ "groupId": "{{groupId}}", "date": "2026-07-01", "fromAccountId": "{{accountId}}", "fromPurpose": "current", "toAccountId": "{{savingsAccountId}}", "toPurpose": "deposit", "amountCents": 100000 }
 
 ### Remove the IBAN (admin; null or "")
 PUT {{host}}/expenses/accounts/{{accountId}}

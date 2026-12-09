@@ -4,13 +4,12 @@ import { MAX_STATEMENT_BYTES } from "@/routes/imports";
 import type {
   Account,
   ErrorResponse,
-  ExpenseEntry,
   ImportPreview,
   ImportResult,
   Place,
-  Transfer,
+  Transaction,
 } from "@/types/responses";
-import { setupWorkspace } from "@tests/helpers/api";
+import { type Browser, setupWorkspace, sides } from "@tests/helpers/api";
 import { createTestDb } from "@tests/helpers/db";
 
 let db: Db;
@@ -20,6 +19,18 @@ beforeAll(async () => {
 
 const codeOf = async (res: Response): Promise<string | undefined> =>
   ((await res.json()) as ErrorResponse).code;
+
+/** The income and expenses `who` sees. */
+const readEntries = async (who: Browser) =>
+  (await who.json<Transaction[]>("GET", "/transactions")).filter(
+    (t) => t.kind !== "transfer",
+  );
+
+/** The transfers `who` sees. */
+const readTransfers = async (who: Browser) =>
+  (await who.json<Transaction[]>("GET", "/transactions")).filter(
+    (t) => t.kind === "transfer",
+  );
 
 const HEADER =
   "Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance";
@@ -121,10 +132,7 @@ describe("statement imports", () => {
     expect(again).toMatchObject({ added: 0, duplicates: 3, uncategorized: 0 });
     expect(preview.duplicates).toBe(3);
 
-    const entries = await ws.contributor.json<ExpenseEntry[]>(
-      "GET",
-      "/expenses/entries",
-    );
+    const entries = await readEntries(ws.contributor);
     const places = await ws.admin.json<Place[]>("GET", "/expenses/places");
     const placeOf = (name: string) => places.find((p) => p.name === name)!.id;
     expect(entries.map((e) => ({ ...e, id: "id" }))).toEqual([
@@ -137,8 +145,7 @@ describe("statement imports", () => {
         categoryId: "groceries",
         amountCents: 1234,
         currency: "EUR",
-        source: "cash",
-        accountId: ws.cash.id,
+        ...sides("expense", ws.cash.id),
         note: "",
         placeId: placeOf("rewe"),
         plannedPaymentId: null,
@@ -188,10 +195,7 @@ describe("statement imports", () => {
     expect(after.find((p) => p.id === employer!.id)!.uncategorizedCount).toBe(
       0,
     );
-    const entries = await ws.contributor.json<ExpenseEntry[]>(
-      "GET",
-      "/expenses/entries",
-    );
+    const entries = await readEntries(ws.contributor);
     expect(entries.find((e) => e.kind === "income")!.categoryId).toBe("salary");
   });
 
@@ -207,25 +211,18 @@ describe("statement imports", () => {
       }),
       201,
     );
-    const [first, , third] = await ws.contributor.json<ExpenseEntry[]>(
-      "GET",
-      "/expenses/entries",
-    );
+    const [first, , third] = await readEntries(ws.contributor);
 
-    await ws.contributor.json("PUT", `/expenses/entries/${first!.id}`, {
+    await ws.contributor.json("PUT", `/transactions/${first!.id}`, {
       groupId: ws.g1.id,
       categoryId: "groceries",
       date: first!.date,
       amountCents: first!.amountCents,
-      source: "cash",
-      accountId: ws.cash.id,
+      ...sides("expense", ws.cash.id),
       place: "Rewe",
     });
 
-    const entries = await ws.contributor.json<ExpenseEntry[]>(
-      "GET",
-      "/expenses/entries",
-    );
+    const entries = await readEntries(ws.contributor);
     expect(entries.find((e) => e.id === third!.id)!.categoryId).toBe(
       "groceries",
     );
@@ -256,10 +253,7 @@ describe("statement imports", () => {
       201,
     );
     expect(byAdmin.added).toBe(1);
-    const [entry] = await ws.admin.json<ExpenseEntry[]>(
-      "GET",
-      "/expenses/entries",
-    );
+    const [entry] = await readEntries(ws.admin);
     expect(entry!.userId).toBe(ws.users.contributor.id);
 
     const cases: [Record<string, string | File | undefined>, string][] = [
@@ -384,15 +378,13 @@ describe("statement imports", () => {
     expect(result).toMatchObject({ added: 1, transfers: 2, duplicates: 0 });
     expect(again).toMatchObject({ added: 0, transfers: 0, duplicates: 3 });
     expect(previewAgain.duplicates).toBe(3);
-    const moved = await ws.contributor.json<Transfer[]>(
-      "GET",
-      "/expenses/transfers",
-    );
+    const moved = await readTransfers(ws.contributor);
     expect(moved.map(({ id: _id, ...t }) => t)).toEqual([
       {
         userId: ws.users.contributor.id,
         groupId: ws.g1.id,
         date: "2026-11-06",
+        kind: "transfer",
         fromAccountId: bank.id,
         fromPurpose: "current",
         toAccountId: ws.cash.id,
@@ -400,6 +392,14 @@ describe("statement imports", () => {
         amountCents: 5000,
         currency: "EUR",
         note: "",
+        categoryId: null,
+        placeId: null,
+        plannedPaymentId: null,
+        needsConfirmation: false,
+        // Transfers keep the statement's moments too.
+        startedAt: "2026-11-06 10:00:00",
+        completedAt: "2026-11-06 10:00:00",
+        hasTime: true,
         pending: false,
       },
       expect.objectContaining({
@@ -469,10 +469,7 @@ describe("statement imports", () => {
     expect(refused.status).toBe(400);
     expect(await codeOf(refused)).toBe("errors.importCrypto");
     expect(result).toMatchObject({ added: 1, transfers: 2 });
-    const moved = await ws.contributor.json<Transfer[]>(
-      "GET",
-      "/expenses/transfers",
-    );
+    const moved = await readTransfers(ws.contributor);
     expect(
       moved.map((t) => [t.date, t.fromPurpose, t.toPurpose, t.amountCents]),
     ).toEqual([
@@ -517,7 +514,7 @@ describe("statement imports", () => {
         form({ file: statement(...rows), accountId: ws.cash.id }),
       );
     const entriesOf = (ws: Awaited<ReturnType<typeof setupWorkspace>>) =>
-      ws.contributor.json<ExpenseEntry[]>("GET", "/expenses/entries");
+      readEntries(ws.contributor);
 
     test("are imported, and their completed row fills them in once confirmed a duplicate", async () => {
       const ws = await setupWorkspace(db);
@@ -645,10 +642,7 @@ describe("statement imports", () => {
       expect(
         await send(topUp("COMPLETED", "2026-12-09 09:00:00")),
       ).toMatchObject({ transfers: 0, updated: 1 });
-      const moved = await ws.contributor.json<Transfer[]>(
-        "GET",
-        "/expenses/transfers",
-      );
+      const moved = await readTransfers(ws.contributor);
       expect(moved.map((t) => [t.date, t.amountCents])).toEqual([
         ["2026-12-09", 5000],
       ]);
@@ -740,16 +734,15 @@ describe("duplicates", () => {
   test("rows like entries added by hand wait for the user to keep them", async () => {
     const ws = await setupWorkspace(db);
     const byHand = (over: object) =>
-      ws.contributor.json<ExpenseEntry>(
+      ws.contributor.json<Transaction>(
         "POST",
-        "/expenses/entries",
+        "/transactions",
         {
           groupId: ws.g1.id,
           categoryId: "groceries",
           date: "2026-11-02",
           amountCents: 1234,
-          source: "cash",
-          accountId: ws.cash.id,
+          ...sides("expense", ws.cash.id),
           ...over,
         },
         201,
@@ -759,6 +752,7 @@ describe("duplicates", () => {
     // Another kind is another payment.
     await byHand({
       categoryId: "salary",
+      ...sides("income", ws.cash.id),
       date: "2026-11-04",
       amountCents: 500,
     });
@@ -829,10 +823,7 @@ describe("duplicates", () => {
       201,
     );
     expect(result).toMatchObject({ added: 3, duplicates: 1 });
-    const entries = await ws.contributor.json<ExpenseEntry[]>(
-      "GET",
-      "/expenses/entries",
-    );
+    const entries = await readEntries(ws.contributor);
     expect(entries.filter((e) => e.date === "2026-11-02")).toHaveLength(1);
     expect(entries.filter((e) => e.date === "2026-11-08")).toHaveLength(2);
   });
@@ -848,7 +839,7 @@ describe("duplicates", () => {
     const byHand = (date: string, from: Account, to: Account, cents: number) =>
       ws.contributor.json(
         "POST",
-        "/expenses/transfers",
+        "/transactions",
         {
           groupId: ws.g1.id,
           date,
@@ -1056,10 +1047,7 @@ describe("duplicates", () => {
       });
       expect(again).toMatchObject({ added: 0, transfers: 0, duplicates: 5 });
 
-      const moves = await ws.contributor.json<Transfer[]>(
-        "GET",
-        "/expenses/transfers",
-      );
+      const moves = await readTransfers(ws.contributor);
       expect(
         moves
           .toSorted((a, b) => a.date.localeCompare(b.date))
@@ -1068,10 +1056,7 @@ describe("duplicates", () => {
         ["2026-12-01", bank.id, tradeRepublic.id, 20000],
         ["2026-12-05", bank.id, revolut.id, 10000],
       ]);
-      const entries = await ws.contributor.json<ExpenseEntry[]>(
-        "GET",
-        "/expenses/entries",
-      );
+      const entries = await readEntries(ws.contributor);
       const places = await ws.contributor.json<Place[]>(
         "GET",
         "/expenses/places",
@@ -1165,10 +1150,7 @@ describe("duplicates", () => {
         201,
       );
       expect(result).toMatchObject({ added: 3, transfers: 2 });
-      const moves = await ws.contributor.json<Transfer[]>(
-        "GET",
-        "/expenses/transfers",
-      );
+      const moves = await readTransfers(ws.contributor);
       expect(
         moves
           .toSorted((a, b) => a.date.localeCompare(b.date))
@@ -1189,7 +1171,7 @@ describe("duplicates", () => {
       expect(later.choices).toEqual([]);
     });
 
-    test("a transfer looks like one added by hand from outside the books", async () => {
+    test("a transfer looks like one added by hand", async () => {
       const ws = await setupWorkspace(db);
       const add = (body: object) =>
         ws.admin.json<Account>("POST", "/expenses/accounts", body, 201);
@@ -1202,11 +1184,12 @@ describe("duplicates", () => {
       });
       await ws.contributor.json(
         "POST",
-        "/expenses/transfers",
+        "/transactions",
         {
           groupId: ws.g1.id,
           date: "2026-12-01",
-          fromAccountId: null,
+          fromAccountId: bank.id,
+          fromPurpose: "current",
           toAccountId: tr.id,
           toPurpose: "deposit",
           amountCents: 20000,
@@ -1369,14 +1352,15 @@ describe("balances follow the bank", () => {
       debitIban: BROKER_DEBIT,
       purposes: ["current", "deposit", "etf"],
     });
-    // Added by hand before the statement: from outside the books.
-    const byHand = await ws.contributor.json<Transfer>(
+    // Added by hand before the statement.
+    const byHand = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       {
         groupId: ws.g1.id,
         date: "2026-11-20",
-        fromAccountId: null,
+        fromAccountId: bank.id,
+        fromPurpose: "current",
         toAccountId: broker.id,
         toPurpose: "deposit",
         amountCents: 20_000,
@@ -1454,16 +1438,11 @@ describe("balances follow the bank", () => {
     expect(balances.Sparkasse).toBe(55_000);
     // 100 − 45.07 (before the opening day) + 50 + 259: the 30 October transfer was in the opening balance.
     expect(balances.Revolut).toBe(10_000 + 5_000 + 25_900);
-    const moved = await ws.contributor.json<Transfer[]>(
-      "GET",
-      "/expenses/transfers",
-    );
-    // The transfer added by hand now says where the money came from.
-    expect(moved.find((t) => t.id === byHand.id)).toMatchObject({
-      fromAccountId: bank.id,
-      fromPurpose: "current",
-      toPurpose: "deposit",
-    });
+    const moved = await readTransfers(ws.contributor);
+    // The transfer added by hand stands for its row.
+    expect(moved.filter((t) => t.date === "2026-11-20")).toEqual([
+      expect.objectContaining({ id: byHand.id, toPurpose: "deposit" }),
+    ]);
     expect(moved.find((t) => t.date === "2026-11-12")!.toPurpose).toBe("etf");
   });
 });

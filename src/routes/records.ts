@@ -3,7 +3,7 @@ import { and, eq, gte, inArray, lte, or, sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import { cryptoTransactions, expenseEntries, transfers } from "@/db/schema";
+import { cryptoTransactions, transactions } from "@/db/schema";
 import * as Schemas from "@/lib/schemas";
 import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
@@ -17,7 +17,7 @@ const RECORD_KINDS = [
   "crypto",
 ] as const satisfies readonly RecordKind[];
 
-/** The savings purposes a transfer's side can have; any other side (everyday money, outside the books) is money flow. */
+/** The savings purposes a transaction's side can have; any other side (everyday money, the outside world) is money flow. */
 const SAVINGS = ["deposit", "etf", "crypto"] as const;
 
 const deleteSchema = z
@@ -40,15 +40,16 @@ const deleteSchema = z
 /**
  * Deleting the workspace's records in bulk, e.g. to import statements again.
  * Admin only. Each kind of record goes:
- * - `moneyFlow`: income and expense entries, and transfers between accounts'
- *   everyday money (or from or out of the books);
- * - `deposit`, `etf`: transfers to or from that purpose (an ETF transfer's
- *   split goes with it);
- * - `crypto`: crypto transactions, and transfers to or from accounts' crypto.
- * A transfer between two savings goes with either of them. Only records dated
+ * - `moneyFlow`: transactions of everyday money only: income, expenses and
+ *   transfers between accounts' everyday money;
+ * - `deposit`, `etf`: transactions to or from that purpose (an ETF
+ *   transaction's split goes with it);
+ * - `crypto`: crypto transactions, and transactions to or from accounts'
+ *   crypto.
+ * A transfer between two kinds goes with either of them. Only records dated
  * within `from`–`till` go. Lists (accounts, places, categories, funds),
  * deposit rates and planned payments stay; a planned payment does not make its
- * deleted entries again.
+ * deleted transactions again.
  */
 export function createRecordRoutes(db: Db) {
   const admin = requireUser(db, { admin: true });
@@ -66,37 +67,26 @@ export function createRecordRoutes(db: Db) {
         ...(till ? [lte(date, till)] : []),
       ];
 
-      // Transfers of the picked kinds: touching a picked savings purpose, or
-      // (money flow) touching none.
+      // Transactions of the picked kinds: touching a picked savings purpose,
+      // or (money flow) touching none.
       const savings = SAVINGS.filter((k) => picked.has(k));
       const transferKinds: SQL[] = [
         ...(savings.length > 0
           ? [
               or(
-                inArray(transfers.fromPurpose, savings),
-                inArray(transfers.toPurpose, savings),
+                inArray(transactions.fromPurpose, savings),
+                inArray(transactions.toPurpose, savings),
               )!,
             ]
           : []),
         ...(picked.has("moneyFlow")
           ? [
-              sql`coalesce(${transfers.fromPurpose}, 'current') = 'current' and coalesce(${transfers.toPurpose}, 'current') = 'current'`,
+              sql`coalesce(${transactions.fromPurpose}, 'current') = 'current' and coalesce(${transactions.toPurpose}, 'current') = 'current'`,
             ]
           : []),
       ];
 
       const deleted = await db.transaction(async (tx) => {
-        const entries = picked.has("moneyFlow")
-          ? await tx
-              .delete(expenseEntries)
-              .where(
-                and(
-                  eq(expenseEntries.workspaceId, workspaceId),
-                  ...within(expenseEntries.date),
-                ),
-              )
-              .returning({ id: expenseEntries.id })
-          : [];
         const trades = picked.has("crypto")
           ? await tx
               .delete(cryptoTransactions)
@@ -109,18 +99,17 @@ export function createRecordRoutes(db: Db) {
               .returning({ id: cryptoTransactions.id })
           : [];
         const moves = await tx
-          .delete(transfers)
+          .delete(transactions)
           .where(
             and(
-              eq(transfers.workspaceId, workspaceId),
-              ...within(transfers.date),
+              eq(transactions.workspaceId, workspaceId),
+              ...within(transactions.date),
               or(...transferKinds),
             ),
           )
-          .returning({ id: transfers.id });
+          .returning({ id: transactions.id });
         return {
-          entries: entries.length,
-          transfers: moves.length,
+          transactions: moves.length,
           cryptoTransactions: trades.length,
         };
       });

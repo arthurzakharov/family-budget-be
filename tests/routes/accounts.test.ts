@@ -2,13 +2,12 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
 import type {
   Account,
-  Transfer,
+  Transaction,
   ErrorResponse,
-  ExpenseEntry,
   PlannedPayment,
   UpcomingPayment,
 } from "@/types/responses";
-import { setupWorkspace } from "@tests/helpers/api";
+import { setupWorkspace, sides } from "@tests/helpers/api";
 import { createTestDb } from "@tests/helpers/db";
 
 let db: Db;
@@ -48,7 +47,7 @@ const entry = (groupId: string, over: object = {}) => ({
   ...over,
 });
 
-/** A transfer side: an account's everyday money, `[account, purpose]`, or `null` (outside the books). */
+/** A transfer side: an account's everyday money, `[account, purpose]`, or `null` (the outside world). */
 type Side = Account | [Account, string] | null;
 
 const side = (place: Side) =>
@@ -137,13 +136,15 @@ describe("accounts", () => {
     const add = (date: string, categoryId: string, amountCents: number) =>
       ws.contributor.json(
         "POST",
-        "/expenses/entries",
+        "/transactions",
         entry(ws.g1.id, {
           date,
           categoryId,
           amountCents,
-          source: "bank",
-          accountId: ws.sparkasse.id,
+          ...sides(
+            categoryId === "salary" ? "income" : "expense",
+            ws.sparkasse.id,
+          ),
         }),
         201,
       );
@@ -154,7 +155,7 @@ describe("accounts", () => {
     await add("2026-11-04", "groceries", 1234);
     await ws.other.json(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       transfer(ws.g2.id, ws.sparkasse, ws.revolut, {
         date: "2026-11-05",
         amountCents: 30000,
@@ -163,7 +164,7 @@ describe("accounts", () => {
     );
     await ws.other.json(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       transfer(ws.g2.id, ws.revolut, ws.sparkasse, {
         date: "2026-11-06",
         amountCents: 700,
@@ -442,13 +443,13 @@ describe("accounts", () => {
 
   test("an account with records cannot be deleted", async () => {
     const ws = await withBanks();
-    const spent = await ws.contributor.json<ExpenseEntry>(
+    const spent = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/entries",
-      entry(ws.g1.id, { source: "bank", accountId: ws.sparkasse.id }),
+      "/transactions",
+      entry(ws.g1.id, sides("expense", ws.sparkasse.id)),
       201,
     );
-    expect(spent.accountId).toBe(ws.sparkasse.id);
+    expect(spent.fromAccountId).toBe(ws.sparkasse.id);
 
     const blocked = await ws.admin.request(
       "DELETE",
@@ -463,7 +464,7 @@ describe("accounts", () => {
     ).toEqual([false, false, true]);
 
     // Once the record is gone, so can the account be.
-    await ws.contributor.request("DELETE", `/expenses/entries/${spent.id}`);
+    await ws.contributor.request("DELETE", `/transactions/${spent.id}`);
     expect(
       (
         await ws.admin.request(
@@ -507,7 +508,7 @@ describe("accounts", () => {
 
     await ws.contributor.json(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       transfer(ws.g1.id, ws.cash, ws.revolut),
       201,
     );
@@ -518,50 +519,43 @@ describe("accounts", () => {
     ).toBe(true);
   });
 
-  test("money needs one of the workspace's accounts, of its kind", async () => {
+  test("money needs one of the workspace's accounts, with the purpose", async () => {
     const ws = await withBanks();
     const elsewhere = await withBanks();
 
     const cases: [object, string][] = [
       [{}, "errors.account"],
-      [{ source: "cash", accountId: null }, "errors.account"],
-      [{ source: "bank", accountId: "nope" }, "errors.account"],
-      [{ source: "bank", accountId: elsewhere.sparkasse.id }, "errors.account"],
-      [{ source: "cash", accountId: ws.sparkasse.id }, "errors.accountKind"],
-      // Without a source, the money came from the bank.
-      [{ accountId: ws.cash.id }, "errors.accountKind"],
+      [sides("expense", "nope"), "errors.account"],
+      [sides("income", elsewhere.sparkasse.id), "errors.account"],
+      // Cash is everyday money only.
+      [sides("expense", ws.cash.id, "deposit"), "errors.accountPurpose"],
+      [
+        { ...sides("expense", ws.cash.id), fromPurpose: null },
+        "errors.accountPurpose",
+      ],
     ];
     for (const [over, code] of cases) {
       const res = await ws.contributor.request(
         "POST",
-        "/expenses/entries",
+        "/transactions",
         entry(ws.g1.id, over),
       );
       expect(res.status).toBe(400);
       expect(await codeOf(res)).toBe(code);
     }
 
-    const byBank = await ws.contributor.json<ExpenseEntry>(
+    const byBank = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/entries",
-      entry(ws.g1.id, { accountId: ws.sparkasse.id }),
+      "/transactions",
+      entry(ws.g1.id, sides("expense", ws.sparkasse.id)),
       201,
     );
     expect(byBank).toMatchObject({
-      source: "bank",
-      accountId: ws.sparkasse.id,
+      kind: "expense",
+      fromAccountId: ws.sparkasse.id,
+      fromPurpose: "current",
+      toAccountId: null,
     });
-    const byCash = await ws.contributor.json<ExpenseEntry>(
-      "POST",
-      "/expenses/entries",
-      entry(ws.g1.id, {
-        source: "cash",
-        accountId: ws.cash.id,
-        allowDuplicate: true,
-      }),
-      201,
-    );
-    expect(byCash).toMatchObject({ source: "cash", accountId: ws.cash.id });
   });
 });
 
@@ -569,9 +563,9 @@ describe("transfers", () => {
   test("users move money between accounts in their groups", async () => {
     const ws = await withBanks();
 
-    const created = await ws.contributor.json<Transfer>(
+    const created = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       transfer(ws.g1.id, ws.sparkasse, ws.revolut, {
         note: " Pocket money ",
       }),
@@ -579,7 +573,7 @@ describe("transfers", () => {
     );
     await ws.other.json(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       transfer(ws.g2.id, ws.revolut, ws.sparkasse),
       201,
     );
@@ -593,22 +587,28 @@ describe("transfers", () => {
       fromPurpose: "current",
       toAccountId: ws.revolut.id,
       toPurpose: "current",
+      kind: "transfer",
       amountCents: 50000,
       currency: "EUR",
       note: "Pocket money",
+      categoryId: null,
+      placeId: null,
+      plannedPaymentId: null,
+      needsConfirmation: false,
+      startedAt: "2026-02-01 12:00:00",
+      completedAt: "2026-02-01 12:00:00",
+      hasTime: false,
       pending: false,
     });
-    expect(await ws.viewer.json("GET", "/expenses/transfers")).toEqual([
-      created,
-    ]);
-    expect(
-      await ws.admin.json<unknown[]>("GET", "/expenses/transfers"),
-    ).toHaveLength(2);
+    expect(await ws.viewer.json("GET", "/transactions")).toEqual([created]);
+    expect(await ws.admin.json<unknown[]>("GET", "/transactions")).toHaveLength(
+      2,
+    );
     expect(
       (
         await ws.viewer.request(
           "POST",
-          "/expenses/transfers",
+          "/transactions",
           transfer(ws.g1.id, ws.sparkasse, ws.revolut),
         )
       ).status,
@@ -622,7 +622,7 @@ describe("transfers", () => {
 
     const cases: [object, string][] = [
       [{ toAccountId: sparkasse.id }, "errors.sameTransferSide"],
-      // From outside the books to outside them moves nothing.
+      // From the outside world to the outside world moves nothing.
       [{ fromAccountId: null, toAccountId: null }, "errors.account"],
       [{ fromPurpose: "card" }, "errors.accountPurpose"],
       [{ fromPurpose: null }, "errors.accountPurpose"],
@@ -636,7 +636,7 @@ describe("transfers", () => {
     for (const [over, code] of cases) {
       const res = await ws.contributor.request(
         "POST",
-        "/expenses/transfers",
+        "/transactions",
         transfer(ws.g1.id, sparkasse, revolut, over),
       );
       expect(res.status).toBe(400);
@@ -644,7 +644,7 @@ describe("transfers", () => {
     }
   });
 
-  test("money moves between accounts' purposes and outside the books", async () => {
+  test("money moves between accounts' purposes and the outside world", async () => {
     const ws = await withBanks();
     // Trade Republic holds the deposit and ETFs, no everyday money.
     const tr = await ws.admin.json<Account>(
@@ -655,28 +655,35 @@ describe("transfers", () => {
     );
     expect(tr.purposes).toEqual(["deposit", "etf"]);
 
-    const withdrawal = await ws.contributor.json<Transfer>(
+    const withdrawal = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       transfer(ws.g1.id, ws.sparkasse, ws.cash, { amountCents: 20000 }),
       201,
     );
-    const toEtf = await ws.contributor.json<Transfer>(
+    const toEtf = await ws.contributor.json<Transaction>(
       "PUT",
-      `/expenses/transfers/${withdrawal.id}`,
+      `/transactions/${withdrawal.id}`,
       transfer(ws.g1.id, ws.sparkasse, [tr, "etf"]),
     );
-    // Outside the books keeps no purpose, whatever the body says.
-    const before = await ws.contributor.json<Transfer>(
+    // The outside world keeps no purpose, whatever the body says: money from
+    // it is income.
+    const before = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
-      transfer(ws.g1.id, null, [tr, "deposit"], { fromPurpose: "current" }),
+      "/transactions",
+      transfer(ws.g1.id, null, [tr, "deposit"], {
+        fromPurpose: "current",
+        categoryId: "investments",
+      }),
       201,
     );
-    const between = await ws.contributor.json<Transfer>(
+    const between = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
-      transfer(ws.g1.id, [tr, "deposit"], [tr, "etf"]),
+      "/transactions",
+      transfer(ws.g1.id, [tr, "deposit"], [tr, "etf"], {
+        categoryId: "groceries",
+        place: "Rewe",
+      }),
       201,
     );
 
@@ -693,12 +700,21 @@ describe("transfers", () => {
       toPurpose: "etf",
     });
     expect(before).toMatchObject({
+      kind: "income",
       fromAccountId: null,
       fromPurpose: null,
       toAccountId: tr.id,
       toPurpose: "deposit",
+      categoryId: "investments",
     });
-    expect(between).toMatchObject({ fromPurpose: "deposit", toPurpose: "etf" });
+    // A transfer has neither category nor place, whatever the body says.
+    expect(between).toMatchObject({
+      kind: "transfer",
+      fromPurpose: "deposit",
+      toPurpose: "etf",
+      categoryId: null,
+      placeId: null,
+    });
     for (const [body, code] of [
       [
         transfer(ws.g1.id, [tr, "current"], ws.sparkasse),
@@ -709,11 +725,7 @@ describe("transfers", () => {
         "errors.accountPurpose",
       ],
     ] as const) {
-      const res = await ws.contributor.request(
-        "POST",
-        "/expenses/transfers",
-        body,
-      );
+      const res = await ws.contributor.request("POST", "/transactions", body);
       expect(await codeOf(res)).toBe(code);
     }
     // Only everyday money is in a balance: what went to ETFs left Sparkasse,
@@ -757,7 +769,7 @@ describe("transfers", () => {
     expect((await put(["current", "etf"])).status).toBe(200);
     await ws.contributor.json(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       transfer(ws.g1.id, ws.sparkasse, [ws.revolut, "etf"]),
       201,
     );
@@ -770,16 +782,16 @@ describe("transfers", () => {
 
   test("edits and deletes visible transfers; others are not found", async () => {
     const ws = await withBanks();
-    const created = await ws.contributor.json<Transfer>(
+    const created = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       transfer(ws.g1.id, ws.sparkasse, ws.revolut),
       201,
     );
 
-    const edited = await ws.contributor.json<Transfer>(
+    const edited = await ws.contributor.json<Transaction>(
       "PUT",
-      `/expenses/transfers/${created.id}`,
+      `/transactions/${created.id}`,
       transfer(ws.g1.id, ws.revolut, ws.sparkasse, { amountCents: 1 }),
     );
     expect(edited).toMatchObject({
@@ -788,9 +800,9 @@ describe("transfers", () => {
       amountCents: 1,
       userId: ws.users.contributor.id,
     });
-    const moved = await ws.admin.json<Transfer>(
+    const moved = await ws.admin.json<Transaction>(
       "PUT",
-      `/expenses/transfers/${created.id}`,
+      `/transactions/${created.id}`,
       transfer(ws.g1.id, ws.revolut, ws.sparkasse, {
         userId: ws.users.viewer.id,
       }),
@@ -799,21 +811,17 @@ describe("transfers", () => {
 
     const hidden = await ws.other.request(
       "DELETE",
-      `/expenses/transfers/${created.id}`,
+      `/transactions/${created.id}`,
     );
     expect(hidden.status).toBe(404);
     expect(await codeOf(hidden)).toBe("errors.recordNotFound");
     expect(
-      (await ws.other.request("PUT", "/expenses/transfers/nope", {})).status,
+      (await ws.other.request("PUT", "/transactions/nope", {})).status,
     ).toBe(400);
     expect(
-      (
-        await ws.contributor.request(
-          "DELETE",
-          `/expenses/transfers/${created.id}`,
-        )
-      ).status,
+      (await ws.contributor.request("DELETE", `/transactions/${created.id}`))
+        .status,
     ).toBe(204);
-    expect(await ws.contributor.json("GET", "/expenses/transfers")).toEqual([]);
+    expect(await ws.contributor.json("GET", "/transactions")).toEqual([]);
   });
 });

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import { depositRates, groups, transfers } from "@/db/schema";
+import { depositRates, groups, transactions } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { chosenUserId, recordId } from "@/lib/access";
 import { calculateInterest, forGroups } from "@/lib/interest";
@@ -56,8 +56,8 @@ type CreateDepositRoutesParams = {
 };
 
 /**
- * The interest-bearing deposit: money put in and taken out (transfers to and
- * from accounts' `deposit` purpose, changed as transfers), the interest rate
+ * The interest-bearing deposit: money put in and taken out (transactions to and
+ * from accounts' `deposit` purpose, changed as transactions), the interest rate
  * over time and the interest it earned. Reading is for everyone, changing
  * rates needs a non-viewer.
  */
@@ -92,7 +92,7 @@ export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
           await savingsTransactions(
             db,
             "deposit",
-            visibleTo(transfers, c.var.user),
+            visibleTo(transactions, c.var.user),
           ),
         ),
       )
@@ -158,11 +158,11 @@ export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
       .get("/deposit/interest", reader, async (c) => {
         const user = c.var.user;
         const { workspaceId } = user;
-        const [transactions, rates, groupRows] = await Promise.all([
+        const [moves, rates, groupRows] = await Promise.all([
           savingsTransactions(
             db,
             "deposit",
-            eq(transfers.workspaceId, workspaceId),
+            eq(transactions.workspaceId, workspaceId),
           ),
           db
             .select(rateColumns)
@@ -174,7 +174,7 @@ export function createDepositRoutes({ db, today }: CreateDepositRoutesParams) {
             .where(eq(groups.workspaceId, workspaceId)),
         ]);
         const all = calculateInterest({
-          transactions,
+          transactions: moves,
           rates,
           today: today(),
           groupIds: groupRows.map((g) => g.id),

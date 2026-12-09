@@ -6,9 +6,8 @@ import type {
   CurrencySettings,
   ErrorResponse,
   ExchangeRates,
-  ExpenseEntry,
+  Transaction,
   PlannedPayment,
-  Transfer,
   UpcomingPayment,
 } from "@/types/responses";
 import {
@@ -18,6 +17,7 @@ import {
   fakePrices,
   PASSWORD,
   setupWorkspace,
+  sides,
 } from "@tests/helpers/api";
 import { createTestDb } from "@tests/helpers/db";
 
@@ -170,19 +170,18 @@ describe("currencies", () => {
   test("bank and cash money is in its account's currency", async () => {
     const ws = await withCurrencies();
 
-    const byBank = await ws.contributor.json<ExpenseEntry>(
+    const byBank = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/entries",
-      entry(ws.g1.id, { accountId: ws.uah.id }),
+      "/transactions",
+      entry(ws.g1.id, sides("expense", ws.uah.id)),
       201,
     );
     expect(byBank.currency).toBe("UAH");
-    const cash = await ws.contributor.json<ExpenseEntry>(
+    const cash = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/entries",
+      "/transactions",
       entry(ws.g1.id, {
-        source: "cash",
-        accountId: ws.cashUah.id,
+        ...sides("expense", ws.cashUah.id),
         allowDuplicate: true,
       }),
       201,
@@ -190,17 +189,20 @@ describe("currencies", () => {
     expect(cash.currency).toBe("UAH");
 
     const cases: [object, string][] = [
-      [{ accountId: ws.eur.id, currency: "UAH" }, "errors.currencyMismatch"],
       [
-        { source: "cash", accountId: ws.cash.id, currency: "UAH" },
+        { ...sides("expense", ws.eur.id), currency: "UAH" },
         "errors.currencyMismatch",
       ],
-      [{ accountId: ws.eur.id, currency: "XYZ" }, "errors.currency"],
+      [
+        { ...sides("income", ws.cash.id), currency: "UAH" },
+        "errors.currencyMismatch",
+      ],
+      [{ ...sides("expense", ws.eur.id), currency: "XYZ" }, "errors.currency"],
     ];
     for (const [over, code] of cases) {
       const res = await ws.contributor.request(
         "POST",
-        "/expenses/entries",
+        "/transactions",
         entry(ws.g1.id, over),
       );
       expect(res.status).toBe(400);
@@ -241,10 +243,7 @@ describe("currencies", () => {
     );
     expect(edited.currency).toBe("UAH");
 
-    const [made] = await ws.viewer.json<ExpenseEntry[]>(
-      "GET",
-      "/expenses/entries",
-    );
+    const [made] = await ws.viewer.json<Transaction[]>("GET", "/transactions");
     expect(made!.currency).toBe("UAH");
     const [next] = await ws.viewer.json<UpcomingPayment[]>(
       "GET",
@@ -265,26 +264,34 @@ describe("currencies", () => {
       amountCents: 100_000,
       ...over,
     });
-    const withdrawal = await ws.contributor.json<Transfer>(
+    const withdrawal = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       transfer({}),
       201,
     );
     expect(withdrawal.currency).toBe("UAH");
-    // From outside the books, the account still fixes it.
-    const before = await ws.contributor.json<Transfer>(
+    // Income from the outside world: the account still fixes it.
+    const before = await ws.contributor.json<Transaction>(
       "PUT",
-      `/expenses/transfers/${withdrawal.id}`,
-      transfer({ fromAccountId: null, fromPurpose: null }),
+      `/transactions/${withdrawal.id}`,
+      transfer({
+        fromAccountId: null,
+        fromPurpose: null,
+        categoryId: "salary",
+      }),
     );
     expect(before).toMatchObject({ fromAccountId: null, currency: "UAH" });
     expect(
       await codeOf(
         await ws.contributor.request(
           "POST",
-          "/expenses/transfers",
-          transfer({ fromAccountId: null, currency: "EUR" }),
+          "/transactions",
+          transfer({
+            fromAccountId: null,
+            categoryId: "salary",
+            currency: "EUR",
+          }),
         ),
       ),
     ).toBe("errors.currencyMismatch");
@@ -292,7 +299,7 @@ describe("currencies", () => {
     // Exchanging currencies is not a transfer.
     const exchange = await ws.contributor.request(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       transfer({ toAccountId: ws.eur.id }),
     );
     expect(exchange.status).toBe(400);
@@ -301,7 +308,7 @@ describe("currencies", () => {
       await codeOf(
         await ws.contributor.request(
           "POST",
-          "/expenses/transfers",
+          "/transactions",
           transfer({ toAccountId: ws.cash.id }),
         ),
       ),

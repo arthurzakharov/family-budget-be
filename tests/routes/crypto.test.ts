@@ -7,7 +7,7 @@ import type {
   CryptoTransaction,
   ErrorResponse,
   SavingsTransaction,
-  Transfer,
+  Transaction,
 } from "@/types/responses";
 import { tradeCents } from "@/routes/crypto";
 import {
@@ -282,15 +282,15 @@ describe("crypto money", () => {
   test("transfers to and from accounts' crypto are its money", async () => {
     const ws = await setupWorkspace(db);
     const revolut = await withRevolut(ws);
-    const sent = await ws.contributor.json<Transfer>(
+    const sent = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       move(ws.g1.id, revolut, 100_000),
       201,
     );
     await ws.other.json(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       move(ws.g2.id, revolut, 5000),
       201,
     );
@@ -310,6 +310,8 @@ describe("crypto money", () => {
         accountId: revolut.id,
         otherAccountId: revolut.id,
         otherPurpose: "current",
+        placeId: null,
+        categoryId: null,
         note: "",
         pending: false,
       },
@@ -342,19 +344,19 @@ describe("crypto money", () => {
         fee: 10,
       }),
     );
-    const paid = await post<Transfer>(
-      "/expenses/transfers",
+    const paid = await post<Transaction>(
+      "/transactions",
       move(ws.g1.id, revolut, 100_001),
     );
-    const cashedOut = await post<Transfer>(
-      "/expenses/transfers",
+    const cashedOut = await post<Transaction>(
+      "/transactions",
       move(ws.g1.id, revolut, 49_800, false),
     );
-    await post("/expenses/transfers", move(ws.g1.id, revolut, 77_700));
+    await post("/transactions", move(ws.g1.id, revolut, 77_700));
     // Another group's transfer is not seen.
     await ws.other.json(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       move(ws.g2.id, revolut, 100_000),
       201,
     );
@@ -405,13 +407,13 @@ describe("crypto money", () => {
       "/crypto/transactions",
       tx(ws.g1.id, { type: "reward" }),
     );
-    const out = await post<Transfer>(
-      "/expenses/transfers",
+    const out = await post<Transaction>(
+      "/transactions",
       move(ws.g1.id, revolut, 1000, false),
     );
-    const hidden = await ws.other.json<Transfer>(
+    const hidden = await ws.other.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       move(ws.g2.id, revolut, 1000),
       201,
     );
@@ -452,9 +454,9 @@ describe("crypto money", () => {
       tx(ws.g1.id),
       201,
     );
-    const paid = await ws.contributor.json<Transfer>(
+    const paid = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       move(ws.g1.id, revolut, 1000),
       201,
     );
@@ -476,7 +478,7 @@ describe("crypto money", () => {
 
     await edit({ type: "buy" });
     await link();
-    await ws.contributor.request("DELETE", `/expenses/transfers/${paid.id}`);
+    await ws.contributor.request("DELETE", `/transactions/${paid.id}`);
     expect(
       await ws.contributor.json<CryptoTransaction[]>(
         "GET",

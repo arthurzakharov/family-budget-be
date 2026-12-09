@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import { expenseEntries, places } from "@/db/schema";
+import { transactions, places } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { recordId } from "@/lib/access";
 import { assertUsableCategory } from "@/lib/categories";
@@ -118,9 +118,9 @@ export function createPlaceRoutes(db: Db) {
             .where(eq(places.id, other.id));
           await db.transaction(async (tx) => {
             await tx
-              .update(expenseEntries)
+              .update(transactions)
               .set({ placeId: other.id })
-              .where(eq(expenseEntries.placeId, found.id));
+              .where(eq(transactions.placeId, found.id));
             await tx
               .update(places)
               .set({

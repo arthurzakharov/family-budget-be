@@ -204,6 +204,27 @@
       "when": 1796821747552,
       "tag": "0028_drop_etf_units",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796826999397,
+      "tag": "0029_transactions",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796827004720,
+      "tag": "0030_copy_transactions",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796827023810,
+      "tag": "0031_drop_entries_transfers",
+      "breakpoints": true
     }
   ]
 }

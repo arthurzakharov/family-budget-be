@@ -1,9 +1,10 @@
 import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { expenseEntries, plannedPayments } from "@/db/schema";
+import { plannedPayments, transactions } from "@/db/schema";
 import { workspaceCategories } from "@/lib/categories";
 import { momentOf, nextDay } from "@/lib/dates";
 import { occurrencesBetween } from "@/lib/schedule";
+import type { CategoryKind } from "@/types/responses";
 
 /**
  * The first day a planned payment may still make an entry on: its start, or
@@ -18,10 +19,37 @@ export const firstOpenDate = (payment: {
     : payment.startDate;
 
 /**
+ * The sides of an expense or income at an account's everyday money: an
+ * expense leaves it, income reaches it.
+ */
+export const sidesOf = (
+  kind: CategoryKind,
+  accountId: string,
+): {
+  fromAccountId: string | null;
+  fromPurpose: "current" | null;
+  toAccountId: string | null;
+  toPurpose: "current" | null;
+} =>
+  kind === "expense"
+    ? {
+        fromAccountId: accountId,
+        fromPurpose: "current" as const,
+        toAccountId: null,
+        toPurpose: null,
+      }
+    : {
+        fromAccountId: null,
+        fromPurpose: null,
+        toAccountId: accountId,
+        toPurpose: "current" as const,
+      };
+
+/**
  * Turns every planned payment of the workspace that has come due by `today`
- * into expense entries, one per due date, then remembers the latest date.
- * Runs before anything reads entries, so no scheduler is needed. Two requests
- * at once cannot make an entry twice: entries are unique per payment and day.
+ * into transactions (expenses or income), one per due date, then remembers the latest date.
+ * Runs before anything reads transactions, so no scheduler is needed. Two requests
+ * at once cannot make one twice: they are unique per payment and day.
  */
 export async function makeDueEntries(
   db: Db,
@@ -51,19 +79,17 @@ export async function makeDueEntries(
     if (dates.length === 0) continue;
     await db.transaction(async (tx) => {
       await tx
-        .insert(expenseEntries)
+        .insert(transactions)
         .values(
           dates.map((date) => ({
             workspaceId,
             userId: payment.userId,
             groupId: payment.groupId,
             date,
-            kind: kindOf(payment.categoryId),
+            ...sidesOf(kindOf(payment.categoryId), payment.accountId),
             categoryId: payment.categoryId,
             amountCents: payment.amountCents,
             currency: payment.currency,
-            source: payment.source,
-            accountId: payment.accountId,
             note: payment.note,
             plannedPaymentId: payment.id,
             needsConfirmation: !payment.fixedAmount,

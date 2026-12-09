@@ -125,12 +125,12 @@ type GroupRecord = {
 export type SavingsTransactionType = "deposit" | "withdrawal";
 
 /**
- * Money put into or taken out of savings (the deposit or ETFs): a transfer to
- * or from an account's purpose, seen from the savings' side. It is changed
- * and deleted as that transfer.
+ * Money put into or taken out of savings (the deposit, ETFs or crypto): a
+ * transaction to or from an account's purpose, seen from the savings' side.
+ * It is changed and deleted as that transaction.
  */
 export type SavingsTransaction = GroupRecord & {
-  /** The transfer it is a side of (its `id` is unique: a transfer between two savings is two transactions). */
+  /** The transaction it is a side of (its `id` is unique: a transfer between two savings is two of these). */
   transferId: string;
   type: SavingsTransactionType;
   /** Positive, in cents of `currency`. */
@@ -138,11 +138,15 @@ export type SavingsTransaction = GroupRecord & {
   currency: CurrencyCode;
   /** The account holding the savings. */
   accountId: string;
-  /** Where the money came from or went to; `null`: outside the books. */
+  /** The account the money came from or went to; `null`: outside the household (`placeId`). */
   otherAccountId: string | null;
   otherPurpose: AccountPurpose | null;
+  /** Without `otherAccountId`: the place the money came from or went to, if given. */
+  placeId: string | null;
+  /** Without `otherAccountId`: its category, if picked. */
+  categoryId: string | null;
   note: string;
-  /** Its transfer was imported before the bank completed it (see `Transfer.pending`). */
+  /** Its transaction was imported before the bank completed it (see `Transaction.pending`). */
   pending: boolean;
 };
 
@@ -418,15 +422,14 @@ export type ImportMatch = {
 
 /**
  * A kind of record the admin can delete in bulk (`POST /records/delete`):
- * money flow (entries and transfers of everyday money), the deposit's, ETFs'
- * or crypto's.
+ * money flow (transactions of everyday money), the deposit's, ETFs' or
+ * crypto's.
  */
 export type RecordKind = "moneyFlow" | "deposit" | "etf" | "crypto";
 
 /** How many records a bulk delete took away. */
 export type RecordsDeleted = {
-  entries: number;
-  transfers: number;
+  transactions: number;
   cryptoTransactions: number;
 };
 
@@ -514,17 +517,24 @@ export type Account = {
  */
 export type AccountPurpose = "current" | "deposit" | "etf" | "crypto";
 
+/** What a transaction is, by its sides (see `Transaction`). */
+export type TransactionKind = "expense" | "income" | "transfer";
+
 /**
- * Money moved between the household's accounts and their purposes (a
- * withdrawal, money put into the deposit or ETF savings...), or from outside
- * the books into them or out of them; neither income nor expense.
+ * Money moving from one side to another. A side is one of the household's
+ * accounts and one of its purposes, or (account `null`) the world outside:
+ * the place the money was spent at or came from. At least one side is an
+ * account, and the two differ. `kind` follows from the sides: into an
+ * account from outside is income, out of one an expense, between two
+ * accounts (or two purposes of one) a transfer.
  */
-export type Transfer = GroupRecord & {
-  /** The account it left; `null`: it came from outside the books. */
+export type Transaction = GroupRecord & {
+  kind: TransactionKind;
+  /** The account it left; `null`: it came from outside (`placeId`). */
   fromAccountId: string | null;
   /** The purpose of `fromAccountId` it left, `null` with it. */
   fromPurpose: AccountPurpose | null;
-  /** The account it reached; `null`: it went out of the books. */
+  /** The account it reached; `null`: it went outside (`placeId`). */
   toAccountId: string | null;
   /** The purpose of `toAccountId` it reached, `null` with it. */
   toPurpose: AccountPurpose | null;
@@ -532,38 +542,28 @@ export type Transfer = GroupRecord & {
   amountCents: number;
   /** Accounts on either side are in this currency. */
   currency: CurrencyCode;
-  note: string;
-  /** Imported from a statement row not completed at the bank yet; a later statement fills it in. */
-  pending: boolean;
-};
-
-/** One expense or income. */
-export type ExpenseEntry = GroupRecord & {
-  /** Whether money came in or went out. */
-  kind: CategoryKind;
-  /** A category of the entry's kind; `null` while it has none (imported at a place without one). */
-  categoryId: string | null;
-  /** Positive, in cents of `currency`. */
-  amountCents: number;
-  /** The account's currency. */
-  currency: CurrencyCode;
-  source: MoneySource;
-  /** The account the money came from or went to, of the `source` kind. */
-  accountId: string;
   /** Free text, e.g. "Dentist"; empty when not given. */
   note: string;
-  /** Where the money was spent or came from (see `Place`); `null` when not given. */
+  /**
+   * Income and expenses: a category of their kind; `null` while they have
+   * none (imported at a place without one). Always `null` for transfers.
+   */
+  categoryId: string | null;
+  /**
+   * Income and expenses: where the money was spent or came from (see
+   * `Place`); `null` when not given. Always `null` for transfers.
+   */
   placeId: string | null;
-  /** The planned payment that made this entry; `null` for entries added by hand. */
+  /** The planned payment that made it; `null` for others. */
   plannedPaymentId: string | null;
   /** Made from a planned payment without a fixed amount, and nobody has confirmed the amount yet. */
   needsConfirmation: boolean;
   /**
    * When the payment started and when it was completed, `YYYY-MM-DD HH:MM:SS`
    * in local time (a bank may take the money later than it was spent).
-   * Entries added by hand or made by planned payments have the same moment
-   * for both. Without an exact time (`hasTime` false) the moments are noon
-   * of `date`, and only their day means anything.
+   * Transactions added by hand or made by planned payments have the same
+   * moment for both. Without an exact time (`hasTime` false) the moments are
+   * noon of `date`, and only their day means anything.
    */
   startedAt: string;
   completedAt: string;

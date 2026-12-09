@@ -1,6 +1,6 @@
 import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { expenseEntries, places } from "@/db/schema";
+import { transactions, places } from "@/db/schema";
 import type { Category, Place } from "@/types/responses";
 
 /** Matches the workspace's place named `name`, in any case. */
@@ -10,7 +10,7 @@ const named = (workspaceId: string, name: string) =>
     sql`lower(${places.name}) = lower(${name})`,
   );
 
-/** The workspace's places by name, each with how many entries name it. */
+/** The workspace's places by name, each with how many transactions name it. */
 export async function listPlaces(
   db: Db,
   workspaceId: string,
@@ -21,14 +21,14 @@ export async function listPlaces(
       name: places.name,
       expenseCategoryId: places.expenseCategoryId,
       incomeCategoryId: places.incomeCategoryId,
-      entryCount: count(expenseEntries.id),
+      entryCount: count(transactions.id),
       uncategorizedCount:
-        sql<number>`count(${expenseEntries.id}) filter (where ${expenseEntries.categoryId} is null)`.mapWith(
+        sql<number>`count(${transactions.id}) filter (where ${transactions.categoryId} is null)`.mapWith(
           Number,
         ),
     })
     .from(places)
-    .leftJoin(expenseEntries, eq(expenseEntries.placeId, places.id))
+    .leftJoin(transactions, eq(transactions.placeId, places.id))
     .where(eq(places.workspaceId, workspaceId))
     .groupBy(places.id)
     .orderBy(sql`lower(${places.name})`, places.id);
@@ -76,15 +76,15 @@ export async function fillUncategorized(
     ["income", places.incomeCategoryId],
   ] as const) {
     await db
-      .update(expenseEntries)
+      .update(transactions)
       .set({
-        categoryId: sql`(select ${column} from ${places} where ${places.id} = ${expenseEntries.placeId})`,
+        categoryId: sql`(select ${column} from ${places} where ${places.id} = ${transactions.placeId})`,
       })
       .where(
         and(
-          inArray(expenseEntries.placeId, placeIds),
-          eq(expenseEntries.kind, kind),
-          isNull(expenseEntries.categoryId),
+          inArray(transactions.placeId, placeIds),
+          eq(transactions.kind, kind),
+          isNull(transactions.categoryId),
         ),
       );
   }

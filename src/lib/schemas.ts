@@ -99,7 +99,7 @@ export const moneySource = z
 /** The account of an entry's or planned payment's money, bank or cash. */
 export const accountId = z.uuid({ error: "errors.account" });
 
-/** An account's id on a transfer side; `null` (left out) is outside the books. */
+/** An account's id on a transaction side; `null` (left out) is the outside world (a place). */
 export const sideAccountId = z
   .uuid({ error: "errors.account" })
   .nullish()

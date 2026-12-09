@@ -26,6 +26,7 @@ import { createImportRoutes } from "@/routes/imports";
 import { createPlaceRoutes } from "@/routes/places";
 import { createPlannedPaymentRoutes } from "@/routes/planned-payments";
 import { createRecordRoutes } from "@/routes/records";
+import { createTransactionRoutes } from "@/routes/transactions";
 import { createGroupRoutes } from "@/routes/groups";
 import { createHealthRoutes } from "@/routes/health";
 import { createUserRoutes } from "@/routes/users";
@@ -91,7 +92,8 @@ export function createApp({
     .route("/", createDepositRoutes({ db, today }))
     .route("/", createEtfRoutes({ db, quotes, now }))
     .route("/", createCryptoRoutes({ db, prices, now }))
-    .route("/", createExpenseRoutes({ db, today }))
+    .route("/", createExpenseRoutes(db))
+    .route("/", createTransactionRoutes({ db, today }))
     .route("/", createPlaceRoutes(db))
     .route("/", createImportRoutes(db))
     .route("/", createPlannedPaymentRoutes({ db, today }))

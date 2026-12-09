@@ -1,13 +1,8 @@
 import { Hono } from "hono";
-import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import {
-  accountPurpose,
-  accounts,
-  expenseEntries,
-  transfers,
-} from "@/db/schema";
+import { accountPurpose, accounts, transactions } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId } from "@/lib/access";
 import { decodeText } from "@/lib/csv";
@@ -18,6 +13,7 @@ import {
   findPendingTransfers,
 } from "@/lib/lookalikes";
 import { fillUncategorized, placeIdFor } from "@/lib/places";
+import { sidesOf } from "@/lib/planned-payments";
 import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
 import {
@@ -156,6 +152,15 @@ function endsOf(
   };
   return row.kind === "income" ? [far, own] : [own, far];
 }
+
+/**
+ * The day an income or expense row moved the account's balance, on the
+ * account's side: an expense leaves it, income reaches it.
+ */
+const balanceDateOf = (row: StatementRow) =>
+  row.kind === "expense"
+    ? { fromBalanceDate: row.balanceDate }
+    : { toBalanceDate: row.balanceDate };
 
 /** Whether a transfer row has to be told which of its other account's purposes it is of. */
 const needsPurpose = (row: RoutedRow): boolean =>
@@ -325,38 +330,26 @@ export function createImportRoutes(db: Db) {
   }
 
   /**
-   * Keys of the rows imported before: entries into the account, transfers
-   * into the workspace. Both are looked in, as a row may have become a
-   * transfer since (its IBAN given to an account).
+   * Keys of the rows imported before into the workspace, as income, an
+   * expense or a transfer: a row may have become a transfer since (its IBAN
+   * given to an account).
    */
   async function importedBefore(
     user: CurrentUser,
-    accountId: string,
     rows: RoutedRow[],
   ): Promise<Set<string | null>> {
     const keys = rows.map((r) => r.key);
     if (keys.length === 0) return new Set();
-    const [entries, moves] = await Promise.all([
-      db
-        .select({ key: expenseEntries.importKey })
-        .from(expenseEntries)
-        .where(
-          and(
-            eq(expenseEntries.accountId, accountId),
-            inArray(expenseEntries.importKey, keys),
-          ),
+    const found = await db
+      .select({ key: transactions.importKey })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.workspaceId, user.workspaceId),
+          inArray(transactions.importKey, keys),
         ),
-      db
-        .select({ key: transfers.importKey })
-        .from(transfers)
-        .where(
-          and(
-            eq(transfers.workspaceId, user.workspaceId),
-            inArray(transfers.importKey, keys),
-          ),
-        ),
-    ]);
-    return new Set([...entries, ...moves].map((r) => r.key));
+      );
+    return new Set(found.map((r) => r.key));
   }
 
   /**
@@ -369,7 +362,7 @@ export function createImportRoutes(db: Db) {
     rows: RoutedRow[],
     account: ImportAccount,
   ) {
-    const before = await importedBefore(user, account.id, rows);
+    const before = await importedBefore(user, rows);
     const fresh = rows.filter((r) => !before.has(r.key));
     const entryRows = fresh.filter((r) => !r.transfer);
     const transferRows = fresh.filter((r) => r.other !== null);
@@ -520,8 +513,7 @@ export function createImportRoutes(db: Db) {
         // knows. One that completes a pending record gives it its day, times,
         // fingerprint (so the row counts as imported) and the day the
         // balance moved. A transfer the other account's statement (or a hand)
-        // added learns the day this account's balance moved, and this side's
-        // account when it did not say (outside the books).
+        // added learns the day this account's balance moved.
         const completed = new Set<string>();
         const told = new Set<string>();
         for (const s of suspects.filter((s) => dropped.has(s.key))) {
@@ -538,27 +530,23 @@ export function createImportRoutes(db: Db) {
           if (s.transfer) {
             const [from, to] = endsOf(r, account, r.other!, picked.get(r.key));
             await db
-              .update(transfers)
+              .update(transactions)
               .set({
                 ...filled,
                 ...(from.own
                   ? { fromBalanceDate: from.balanceDate }
                   : { toBalanceDate: to.balanceDate }),
-                ...(from.own && {
-                  fromAccountId: sql`coalesce(${transfers.fromAccountId}, ${from.id}::uuid)`,
-                  fromPurpose: sql`coalesce(${transfers.fromPurpose}, ${from.purpose}::account_purpose)`,
-                }),
-                ...(to.own && {
-                  toAccountId: sql`coalesce(${transfers.toAccountId}, ${to.id}::uuid)`,
-                  toPurpose: sql`coalesce(${transfers.toPurpose}, ${to.purpose}::account_purpose)`,
-                }),
               })
-              .where(eq(transfers.id, match.id));
+              .where(eq(transactions.id, match.id));
           } else if (match.pending) {
             await db
-              .update(expenseEntries)
-              .set({ ...filled, ...rowMoments(r), balanceDate: r.balanceDate })
-              .where(eq(expenseEntries.id, match.id));
+              .update(transactions)
+              .set({
+                ...filled,
+                ...rowMoments(r),
+                ...balanceDateOf(r),
+              })
+              .where(eq(transactions.id, match.id));
           }
         }
         const entryRows = rows.filter((r) => !r.transfer);
@@ -578,7 +566,7 @@ export function createImportRoutes(db: Db) {
           transferRows.length === 0
             ? []
             : await db
-                .insert(transfers)
+                .insert(transactions)
                 .values(
                   transferRows.map((r) => {
                     const [from, to] = endsOf(
@@ -602,11 +590,12 @@ export function createImportRoutes(db: Db) {
                       currency: account.currency,
                       importKey: r.key,
                       pending: r.pending,
+                      ...rowMoments(r),
                     };
                   }),
                 )
                 .onConflictDoNothing()
-                .returning({ id: transfers.id });
+                .returning({ id: transactions.id });
 
         // One place per name; new names make new places.
         const placeIds = new Map<string, string | null>();
@@ -621,28 +610,26 @@ export function createImportRoutes(db: Db) {
           entryRows.length === 0
             ? []
             : await db
-                .insert(expenseEntries)
+                .insert(transactions)
                 .values(
                   entryRows.map((r) => ({
                     workspaceId: user.workspaceId,
                     userId: owner,
                     groupId,
                     date: r.date,
-                    kind: r.kind,
+                    ...sidesOf(r.kind, account.id),
+                    ...balanceDateOf(r),
                     categoryId: null,
                     amountCents: r.amountCents,
                     currency: account.currency,
-                    source: account.kind,
-                    accountId: account.id,
                     placeId: placeIds.get(r.place.toLowerCase())!,
                     importKey: r.key,
                     pending: r.pending,
-                    balanceDate: r.balanceDate,
                     ...rowMoments(r),
                   })),
                 )
                 .onConflictDoNothing()
-                .returning({ id: expenseEntries.id });
+                .returning({ id: transactions.id });
 
         // The new entries take their places' categories.
         const ids = added.map((e) => e.id);
@@ -652,12 +639,12 @@ export function createImportRoutes(db: Db) {
           ids.length === 0
             ? []
             : await db
-                .select({ id: expenseEntries.id })
-                .from(expenseEntries)
+                .select({ id: transactions.id })
+                .from(transactions)
                 .where(
                   and(
-                    inArray(expenseEntries.id, ids),
-                    isNull(expenseEntries.categoryId),
+                    inArray(transactions.id, ids),
+                    isNull(transactions.categoryId),
                   ),
                 );
 

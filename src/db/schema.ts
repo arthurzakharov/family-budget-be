@@ -248,7 +248,7 @@ export const cryptoTransactions = pgTable(
      * took in a sell's money (out of it); `null`: not linked. Several trades
      * may share one transfer.
      */
-    transferId: uuid().references((): AnyPgColumn => transfers.id, {
+    transferId: uuid().references((): AnyPgColumn => transactions.id, {
       onDelete: "set null",
     }),
   },
@@ -442,42 +442,69 @@ export const plannedPayments = pgTable(
 );
 
 /**
- * One expense or income; `kind` gives the direction. `categoryId` is a
- * built-in category id (e.g. `groceries`) or a custom category's uuid, so it
- * has no foreign key; it is of the entry's kind, or `null` while nobody has
- * picked one (imported entries at places without a category). `placeId` is
- * where the money was spent or came from. Imported entries keep `importKey`,
- * a fingerprint of their bank statement row, so importing the same statement
- * into the same account again adds nothing. Entries a planned payment made
- * keep its id (one entry per payment and day); `needsConfirmation` marks
- * those whose estimated amount nobody has confirmed yet.
+ * What a transaction is, by its sides: money from outside (a place) into an
+ * account is income, from an account out to a place an expense, and between
+ * two of the household's accounts (or purposes) a transfer.
  */
-export const expenseEntries = pgTable(
-  "expense_entries",
+export const transactionKind = pgEnum("transaction_kind", [
+  "expense",
+  "income",
+  "transfer",
+]);
+
+/**
+ * Money moving from one side to another. A side is one of the workspace's
+ * accounts and one of its purposes, or, when its account is `null`, the
+ * world outside the household: the place (`placeId`) the money was spent at
+ * or came from. At least one side is an account, and the two differ. `kind`
+ * follows from the sides. Income and expenses have a category of their kind
+ * (`null` while nobody has picked one: imported at a place without one);
+ * transfers have neither category nor place. Imported transactions keep
+ * `importKey`, a fingerprint of their bank statement row, so importing the
+ * same statement again adds nothing. Ones a planned payment made keep its id
+ * (one per payment and day); `needsConfirmation` marks those whose estimated
+ * amount nobody has confirmed yet.
+ */
+export const transactions = pgTable(
+  "transactions",
   {
     ...recordColumns(),
-    kind: categoryKind().notNull(),
-    categoryId: varchar({ length: 64 }),
+    kind: transactionKind()
+      .notNull()
+      .generatedAlwaysAs(
+        sql`case when from_account_id is null then 'income'::transaction_kind when to_account_id is null then 'expense'::transaction_kind else 'transfer'::transaction_kind end`,
+      ),
+    /** Where the money left; `null` (with `fromPurpose`): from the place. */
+    fromAccountId: accountId(),
+    /** One of the `fromAccountId` account's purposes. */
+    fromPurpose: accountPurpose(),
+    /** Where the money arrived; `null` (with `toPurpose`): at the place. */
+    toAccountId: accountId(),
+    /** One of the `toAccountId` account's purposes. */
+    toPurpose: accountPurpose(),
     amountCents: integer().notNull(),
-    /** The account's currency. */
+    /** Both sides' currency; accounts must be in it. */
     currency: currency(),
-    source: moneySource().notNull().default("bank"),
-    /** An account of the `source` kind. */
-    accountId: accountId().notNull(),
+    /** Free text, e.g. "Dentist"; empty when not given. */
     note: varchar({ length: 200 }).notNull().default(""),
+    /**
+     * A built-in category id (e.g. `groceries`) or a custom category's uuid,
+     * so it has no foreign key; of the transaction's kind.
+     */
+    categoryId: varchar({ length: 64 }),
     /** Where the money was spent or came from; `null` when not given or once the place is deleted. */
     placeId: uuid().references(() => places.id, { onDelete: "set null" }),
     plannedPaymentId: uuid().references(() => plannedPayments.id, {
       onDelete: "set null",
     }),
     needsConfirmation: boolean().notNull().default(false),
-    /** A fingerprint of the statement row an imported entry came from; `null` for others. */
+    /** A fingerprint of the statement row it was imported from; `null` for others. */
     importKey: varchar({ length: 64 }),
     /**
      * When the payment started and when it was completed (local time; a bank
-     * may take the money later). Entries added by hand and made by planned
-     * payments have one moment for both; without an exact time it is noon of
-     * `date` and `hasTime` is false.
+     * may take the money later). Transactions added by hand and made by
+     * planned payments have one moment for both; without an exact time it is
+     * noon of `date` and `hasTime` is false.
      */
     startedAt: timestamp({ mode: "string" }).notNull(),
     completedAt: timestamp({ mode: "string" }).notNull(),
@@ -489,86 +516,48 @@ export const expenseEntries = pgTable(
      */
     pending: boolean().notNull().default(false),
     /**
-     * The day the account's balance moved, as its statement says, when that
-     * is not `date`: Revolut takes a card payment when it starts, Sparkasse
+     * The day each side's balance moved, as its statement says, when that is
+     * not `date`: Revolut takes a card payment when it starts, Sparkasse
      * books a transfer days after it was sent. `null`: `date`; for a pending
-     * entry, not moved yet (see `accountBalances`).
+     * transaction, not moved yet (see `accountBalances`).
      */
-    balanceDate: date({ mode: "string" }),
-  },
-  (table) => [
-    check(
-      "expense_entries_amount_cents_positive",
-      sql`${table.amountCents} > 0`,
-    ),
-    index("expense_entries_workspace_id_date_idx").on(
-      table.workspaceId,
-      table.date,
-    ),
-    uniqueIndex("expense_entries_planned_payment_id_date_idx").on(
-      table.plannedPaymentId,
-      table.date,
-    ),
-    uniqueIndex("expense_entries_account_id_import_key_idx").on(
-      table.accountId,
-      table.importKey,
-    ),
-  ],
-);
-
-/**
- * Money moved between the workspace's bank accounts, cash, crypto and the
- * deposit: from one account to another, a cash withdrawal, money sent to
- * crypto or put into the deposit... A bank or cash side names its account. It
- * is neither income nor expense, so the cash flow totals leave it out.
- */
-export const transfers = pgTable(
-  "transfers",
-  {
-    ...recordColumns(),
-    /** Where the money left; `null` (with `fromPurpose`): from outside the books. */
-    fromAccountId: accountId(),
-    /** One of the `fromAccountId` account's purposes. */
-    fromPurpose: accountPurpose(),
-    /** Where the money arrived; `null` (with `toPurpose`): out of the books. */
-    toAccountId: accountId(),
-    /** One of the `toAccountId` account's purposes. */
-    toPurpose: accountPurpose(),
-    amountCents: integer().notNull(),
-    /** Both sides' currency; accounts must be in it. */
-    currency: currency(),
-    note: varchar({ length: 200 }).notNull().default(""),
-    /** A fingerprint of the statement row an imported transfer came from (see `expenseEntries.importKey`); `null` for others. */
-    importKey: varchar({ length: 64 }),
-    /** Imported from a row that was not completed yet (see `expenseEntries.pending`). */
-    pending: boolean().notNull().default(false),
-    /** The day each side's balance moved (see `expenseEntries.balanceDate`). */
     fromBalanceDate: date({ mode: "string" }),
     toBalanceDate: date({ mode: "string" }),
   },
   (table) => [
-    check("transfers_amount_cents_positive", sql`${table.amountCents} > 0`),
-    uniqueIndex("transfers_workspace_id_import_key_idx").on(
-      table.workspaceId,
-      table.importKey,
-    ),
+    check("transactions_amount_cents_positive", sql`${table.amountCents} > 0`),
     check(
-      "transfers_from_purpose",
+      "transactions_from_purpose",
       sql`(${table.fromAccountId} is null) = (${table.fromPurpose} is null)`,
     ),
     check(
-      "transfers_to_purpose",
+      "transactions_to_purpose",
       sql`(${table.toAccountId} is null) = (${table.toPurpose} is null)`,
     ),
     check(
-      "transfers_some_account",
+      "transactions_some_account",
       sql`${table.fromAccountId} is not null or ${table.toAccountId} is not null`,
     ),
     check(
-      "transfers_different_sides",
+      "transactions_different_sides",
       sql`not (${table.fromAccountId} is not distinct from ${table.toAccountId} and ${table.fromPurpose} is not distinct from ${table.toPurpose})`,
     ),
-    index("transfers_workspace_id_date_idx").on(table.workspaceId, table.date),
+    check(
+      "transactions_transfer_without_place",
+      sql`${table.fromAccountId} is null or ${table.toAccountId} is null or (${table.categoryId} is null and ${table.placeId} is null)`,
+    ),
+    index("transactions_workspace_id_date_idx").on(
+      table.workspaceId,
+      table.date,
+    ),
+    uniqueIndex("transactions_planned_payment_id_date_idx").on(
+      table.plannedPaymentId,
+      table.date,
+    ),
+    uniqueIndex("transactions_workspace_id_import_key_idx").on(
+      table.workspaceId,
+      table.importKey,
+    ),
   ],
 );
 
@@ -611,7 +600,7 @@ export const etfAllocations = pgTable(
   {
     transferId: uuid()
       .notNull()
-      .references(() => transfers.id, { onDelete: "cascade" }),
+      .references(() => transactions.id, { onDelete: "cascade" }),
     etfId: uuid()
       .notNull()
       .references(() => etfs.id, { onDelete: "restrict" }),
@@ -644,11 +633,11 @@ export const dismissedNotifications = pgTable(
     userId: uuid()
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    entryId: uuid()
+    transactionId: uuid()
       .notNull()
-      .references(() => expenseEntries.id, { onDelete: "cascade" }),
+      .references(() => transactions.id, { onDelete: "cascade" }),
   },
-  (table) => [primaryKey({ columns: [table.userId, table.entryId] })],
+  (table) => [primaryKey({ columns: [table.userId, table.transactionId] })],
 );
 
 /**

@@ -5,7 +5,7 @@ import type {
   ErrorResponse,
   Etf,
   EtfAllocation,
-  Transfer,
+  Transaction,
 } from "@/types/responses";
 import { ETF_PRICES_FRESH_MS } from "@/routes/etf";
 import { fakeClock, fakeQuotes, setupWorkspace } from "@tests/helpers/api";
@@ -124,9 +124,9 @@ describe("ETF splits", () => {
   test("a transfer into ETFs is split among funds, at most its amount", async () => {
     const ws = await setupWorkspace(db);
     const { tr, bank, world, em } = await withEtfs(ws);
-    const moved = await ws.contributor.json<Transfer>(
+    const moved = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       putIn(ws.g1.id, bank, tr),
       201,
     );
@@ -210,9 +210,9 @@ describe("ETF splits", () => {
   test("only visible transfers to or from ETFs are split", async () => {
     const ws = await setupWorkspace(db);
     const { tr, bank, world } = await withEtfs(ws);
-    const plain = await ws.contributor.json<Transfer>(
+    const plain = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       {
         ...putIn(ws.g1.id, tr, bank),
         fromPurpose: "etf",
@@ -220,18 +220,18 @@ describe("ETF splits", () => {
       },
       201,
     );
-    const toCash = await ws.contributor.json<Transfer>(
+    const toCash = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       {
         ...putIn(ws.g1.id, bank, ws.cash),
         toPurpose: "current",
       },
       201,
     );
-    const hidden = await ws.other.json<Transfer>(
+    const hidden = await ws.other.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       putIn(ws.g2.id, bank, tr),
       201,
     );
@@ -252,9 +252,9 @@ describe("ETF splits", () => {
   test("an edited transfer keeps its split while it fits, and loses it out of ETFs", async () => {
     const ws = await setupWorkspace(db);
     const { tr, bank, world } = await withEtfs(ws);
-    const moved = await ws.contributor.json<Transfer>(
+    const moved = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       putIn(ws.g1.id, bank, tr),
       201,
     );
@@ -266,7 +266,7 @@ describe("ETF splits", () => {
     const edit = (over: object) =>
       ws.contributor.request(
         "PUT",
-        `/expenses/transfers/${moved.id}`,
+        `/transactions/${moved.id}`,
         putIn(ws.g1.id, bank, tr, over),
       );
     const split = () =>
@@ -279,16 +279,16 @@ describe("ETF splits", () => {
     );
     const elsewhere = await ws.contributor.request(
       "PUT",
-      `/expenses/transfers/${moved.id}`,
+      `/transactions/${moved.id}`,
       { ...putIn(ws.g1.id, bank, ws.cash), toPurpose: "current" },
     );
     expect(elsewhere.status).toBe(200);
     expect(await split()).toEqual([]);
 
     // A deleted transfer takes its split along.
-    const again = await ws.contributor.json<Transfer>(
+    const again = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       putIn(ws.g1.id, bank, tr),
       201,
     );
@@ -297,7 +297,7 @@ describe("ETF splits", () => {
       `/etf/transactions/${again.id}/allocations`,
       { parts: [{ etfId: world.id, amountCents: 100 }] },
     );
-    await ws.contributor.request("DELETE", `/expenses/transfers/${again.id}`);
+    await ws.contributor.request("DELETE", `/transactions/${again.id}`);
     expect(await split()).toEqual([]);
   });
 });

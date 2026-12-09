@@ -6,7 +6,7 @@ import type { Db } from "@/db/client";
 import {
   cryptoTransactionType,
   cryptoTransactions,
-  transfers,
+  transactions,
   workspaces,
 } from "@/db/schema";
 import { ApiError } from "@/errors";
@@ -222,11 +222,11 @@ export function createCryptoRoutes({ db, prices, now }: CryptoRoutesParams) {
     }
     const [found] = await db
       .select({
-        fromPurpose: transfers.fromPurpose,
-        toPurpose: transfers.toPurpose,
+        fromPurpose: transactions.fromPurpose,
+        toPurpose: transactions.toPurpose,
       })
-      .from(transfers)
-      .where(visibleRecord(transfers, user, transferId));
+      .from(transactions)
+      .where(visibleRecord(transactions, user, transferId));
     if (!found) throw new ApiError(400, "errors.recordNotFound");
     if (!fitsTrade(type, found)) {
       throw new ApiError(400, "errors.cryptoLinkTransfer");
@@ -319,7 +319,7 @@ export function createCryptoRoutes({ db, prices, now }: CryptoRoutesParams) {
           await savingsTransactions(
             db,
             "crypto",
-            visibleTo(transfers, c.var.user),
+            visibleTo(transactions, c.var.user),
           ),
         ),
       )
@@ -338,20 +338,20 @@ export function createCryptoRoutes({ db, prices, now }: CryptoRoutesParams) {
             ),
           db
             .select({
-              id: transfers.id,
-              date: transfers.date,
-              amountCents: transfers.amountCents,
-              currency: transfers.currency,
-              fromPurpose: transfers.fromPurpose,
-              toPurpose: transfers.toPurpose,
+              id: transactions.id,
+              date: transactions.date,
+              amountCents: transactions.amountCents,
+              currency: transactions.currency,
+              fromPurpose: transactions.fromPurpose,
+              toPurpose: transactions.toPurpose,
             })
-            .from(transfers)
+            .from(transactions)
             .where(
               and(
-                visibleTo(transfers, user),
+                visibleTo(transactions, user),
                 or(
-                  eq(transfers.toPurpose, "crypto"),
-                  eq(transfers.fromPurpose, "crypto"),
+                  eq(transactions.toPurpose, "crypto"),
+                  eq(transactions.fromPurpose, "crypto"),
                 ),
               ),
             ),

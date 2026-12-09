@@ -3,9 +3,8 @@ import type { Db } from "@/db/client";
 import {
   accounts,
   cryptoTransactions,
-  expenseEntries,
   plannedPayments,
-  transfers,
+  transactions,
   workspaces,
 } from "@/db/schema";
 import { ApiError } from "@/errors";
@@ -80,13 +79,7 @@ export async function currenciesInUse(
   workspaceId: string,
 ): Promise<CurrencyCode[]> {
   const used = await Promise.all(
-    [
-      accounts,
-      transfers,
-      expenseEntries,
-      plannedPayments,
-      cryptoTransactions,
-    ].map((table) =>
+    [accounts, transactions, plannedPayments, cryptoTransactions].map((table) =>
       db
         .selectDistinct({ currency: table.currency })
         .from(table)
@@ -98,8 +91,8 @@ export async function currenciesInUse(
 
 /**
  * One of a record's sides: the account its money came from or went to
- * (`null`: outside the books), the purpose of that account it is of and, for
- * entries and planned payments, the kind the account must be.
+ * (`null`: outside the household), the purpose of that account it is of and,
+ * for planned payments, the kind the account must be.
  */
 export type RecordSide = {
   accountId: string | null;

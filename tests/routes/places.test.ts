@@ -3,10 +3,10 @@ import type { Db } from "@/db/client";
 import type {
   Account,
   ErrorResponse,
-  ExpenseEntry,
+  Transaction,
   Place,
 } from "@/types/responses";
-import { setupWorkspace } from "@tests/helpers/api";
+import { setupWorkspace, sides } from "@tests/helpers/api";
 import { createTestDb } from "@tests/helpers/db";
 
 let db: Db;
@@ -22,8 +22,7 @@ const entry = (ws: { cash: Account }, groupId: string, over: object = {}) => ({
   categoryId: "groceries",
   date: "2026-01-01",
   amountCents: 1234,
-  source: "cash",
-  accountId: ws.cash.id,
+  ...sides("expense", ws.cash.id),
   ...over,
 });
 
@@ -31,15 +30,15 @@ describe("places on entries", () => {
   test("naming a place makes it once, in any case, and teaches it the category", async () => {
     const ws = await setupWorkspace(db);
 
-    const first = await ws.contributor.json<ExpenseEntry>(
+    const first = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/entries",
+      "/transactions",
       entry(ws, ws.g1.id, { place: " Rewe " }),
       201,
     );
-    const second = await ws.contributor.json<ExpenseEntry>(
+    const second = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/entries",
+      "/transactions",
       entry(ws, ws.g1.id, {
         place: "REWE",
         categoryId: "kids",
@@ -49,13 +48,17 @@ describe("places on entries", () => {
     );
     await ws.contributor.json(
       "POST",
-      "/expenses/entries",
-      entry(ws, ws.g1.id, { place: "rewe", categoryId: "refunds" }),
+      "/transactions",
+      entry(ws, ws.g1.id, {
+        place: "rewe",
+        categoryId: "refunds",
+        ...sides("income", ws.cash.id),
+      }),
       201,
     );
-    const none = await ws.contributor.json<ExpenseEntry>(
+    const none = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/entries",
+      "/transactions",
       entry(ws, ws.g1.id),
       201,
     );
@@ -78,21 +81,21 @@ describe("places on entries", () => {
 
   test("editing an entry changes or removes its place", async () => {
     const ws = await setupWorkspace(db);
-    const created = await ws.contributor.json<ExpenseEntry>(
+    const created = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/entries",
+      "/transactions",
       entry(ws, ws.g1.id, { place: "Lidl" }),
       201,
     );
 
-    const moved = await ws.contributor.json<ExpenseEntry>(
+    const moved = await ws.contributor.json<Transaction>(
       "PUT",
-      `/expenses/entries/${created.id}`,
+      `/transactions/${created.id}`,
       entry(ws, ws.g1.id, { place: "Aldi" }),
     );
-    const cleared = await ws.contributor.json<ExpenseEntry>(
+    const cleared = await ws.contributor.json<Transaction>(
       "PUT",
-      `/expenses/entries/${created.id}`,
+      `/transactions/${created.id}`,
       entry(ws, ws.g1.id),
     );
 
@@ -113,12 +116,12 @@ describe("places on entries", () => {
     const ws = await setupWorkspace(db);
     const tooLong = await ws.contributor.request(
       "POST",
-      "/expenses/entries",
+      "/transactions",
       entry(ws, ws.g1.id, { place: "x".repeat(101) }),
     );
     const badCategory = await ws.contributor.request(
       "POST",
-      "/expenses/entries",
+      "/transactions",
       entry(ws, ws.g1.id, { place: "Rewe", categoryId: "nope" }),
     );
 
@@ -191,9 +194,9 @@ describe("managing places", () => {
 
   test("the admin renames, re-categorizes and deletes places", async () => {
     const ws = await setupWorkspace(db);
-    const created = await ws.contributor.json<ExpenseEntry>(
+    const created = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/entries",
+      "/transactions",
       entry(ws, ws.g1.id, { place: "Rewe" }),
       201,
     );
@@ -219,24 +222,28 @@ describe("managing places", () => {
       },
     ]);
     expect(deleted).toEqual([]);
-    const [kept] = await ws.contributor.json<ExpenseEntry[]>(
+    const [kept] = await ws.contributor.json<Transaction[]>(
       "GET",
-      "/expenses/entries",
+      "/transactions",
     );
     expect(kept).toMatchObject({ id: created.id, placeId: null });
   });
 
   test("renaming to another place's name merges the two", async () => {
     const ws = await setupWorkspace(db);
-    const typo = await ws.contributor.json<ExpenseEntry>(
+    const typo = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/entries",
-      entry(ws, ws.g1.id, { place: "Reew", categoryId: "refunds" }),
+      "/transactions",
+      entry(ws, ws.g1.id, {
+        place: "Reew",
+        categoryId: "refunds",
+        ...sides("income", ws.cash.id),
+      }),
       201,
     );
-    const right = await ws.contributor.json<ExpenseEntry>(
+    const right = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/entries",
+      "/transactions",
       entry(ws, ws.g1.id, { place: "Rewe" }),
       201,
     );

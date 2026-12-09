@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Db } from "@/db/client";
 import {
   dismissedNotifications,
-  expenseEntries,
+  transactions,
   plannedPayments,
   users,
 } from "@/db/schema";
@@ -14,6 +14,7 @@ import { recordCurrency } from "@/lib/currencies";
 import { assertUsableCategory } from "@/lib/categories";
 import { firstOpenDate, makeDueEntries } from "@/lib/planned-payments";
 import { visibleRecord, visibleTo } from "@/lib/records";
+import { transactionColumns } from "@/routes/transactions";
 import { INTERVAL_MONTHS, occurrencesBetween } from "@/lib/schedule";
 import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
@@ -22,7 +23,7 @@ import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
 import type {
   CurrencyCode,
-  ExpenseEntry,
+  Transaction,
   PlannedPayment,
   UpcomingPayment,
 } from "@/types/responses";
@@ -58,9 +59,11 @@ const upcomingQuery = z.object({
 });
 
 const dismissSchema = z.object({
-  entryIds: z
-    .array(z.uuid({ error: "errors.entryIds" }), { error: "errors.entryIds" })
-    .max(1000, { error: "errors.entryIds" }),
+  transactionIds: z
+    .array(z.uuid({ error: "errors.transactionIds" }), {
+      error: "errors.transactionIds",
+    })
+    .max(1000, { error: "errors.transactionIds" }),
 });
 
 const columns = {
@@ -77,27 +80,6 @@ const columns = {
   startDate: plannedPayments.startDate,
   intervalMonths: plannedPayments.intervalMonths,
   endDate: plannedPayments.endDate,
-};
-
-const entryColumns = {
-  id: expenseEntries.id,
-  userId: expenseEntries.userId,
-  groupId: expenseEntries.groupId,
-  date: expenseEntries.date,
-  kind: expenseEntries.kind,
-  categoryId: expenseEntries.categoryId,
-  amountCents: expenseEntries.amountCents,
-  currency: expenseEntries.currency,
-  source: expenseEntries.source,
-  accountId: expenseEntries.accountId,
-  note: expenseEntries.note,
-  placeId: expenseEntries.placeId,
-  plannedPaymentId: expenseEntries.plannedPaymentId,
-  needsConfirmation: expenseEntries.needsConfirmation,
-  startedAt: expenseEntries.startedAt,
-  completedAt: expenseEntries.completedAt,
-  hasTime: expenseEntries.hasTime,
-  pending: expenseEntries.pending,
 };
 
 const NOT_FOUND = "errors.plannedPaymentNotFound";
@@ -270,16 +252,16 @@ export function createPlannedPaymentRoutes({
           .select({ createdAt: users.createdAt })
           .from(users)
           .where(eq(users.id, user.id));
-        return c.json<ExpenseEntry[]>(
+        return c.json<Transaction[]>(
           await db
-            .select(entryColumns)
-            .from(expenseEntries)
+            .select(transactionColumns)
+            .from(transactions)
             .where(
               and(
-                visibleTo(expenseEntries, user),
-                isNotNull(expenseEntries.plannedPaymentId),
+                visibleTo(transactions, user),
+                isNotNull(transactions.plannedPaymentId),
                 // Not what came due before the user joined.
-                gte(expenseEntries.createdAt, me!.createdAt),
+                gte(transactions.createdAt, me!.createdAt),
                 notExists(
                   db
                     .select()
@@ -287,13 +269,16 @@ export function createPlannedPaymentRoutes({
                     .where(
                       and(
                         eq(dismissedNotifications.userId, user.id),
-                        eq(dismissedNotifications.entryId, expenseEntries.id),
+                        eq(
+                          dismissedNotifications.transactionId,
+                          transactions.id,
+                        ),
                       ),
                     ),
                 ),
               ),
             )
-            .orderBy(asc(expenseEntries.date), asc(expenseEntries.createdAt)),
+            .orderBy(asc(transactions.date), asc(transactions.createdAt)),
         );
       })
       // Closes notifications for the current user only; unknown ids are ignored.
@@ -303,22 +288,25 @@ export function createPlannedPaymentRoutes({
         validate("json", dismissSchema),
         async (c) => {
           const user = c.var.user;
-          const ids = [...new Set(c.req.valid("json").entryIds)];
+          const ids = [...new Set(c.req.valid("json").transactionIds)];
           if (ids.length > 0) {
             const visible = await db
-              .select({ id: expenseEntries.id })
-              .from(expenseEntries)
+              .select({ id: transactions.id })
+              .from(transactions)
               .where(
                 and(
-                  visibleTo(expenseEntries, user),
-                  inArray(expenseEntries.id, ids),
+                  visibleTo(transactions, user),
+                  inArray(transactions.id, ids),
                 ),
               );
             if (visible.length > 0) {
               await db
                 .insert(dismissedNotifications)
                 .values(
-                  visible.map(({ id }) => ({ userId: user.id, entryId: id })),
+                  visible.map(({ id }) => ({
+                    userId: user.id,
+                    transactionId: id,
+                  })),
                 )
                 .onConflictDoNothing();
             }

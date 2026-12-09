@@ -254,3 +254,32 @@ export async function setupWorkspace(
     other: await browserFor(users.other),
   };
 }
+
+/**
+ * The sides of income or an expense at an account's money (everyday money
+ * unless `purpose` says): an expense leaves the account, income reaches it.
+ */
+export function sides(
+  kind: "expense" | "income",
+  accountId: string,
+  purpose = "current",
+): {
+  fromAccountId: string | null;
+  fromPurpose: string | null;
+  toAccountId: string | null;
+  toPurpose: string | null;
+} {
+  return kind === "expense"
+    ? {
+        fromAccountId: accountId,
+        fromPurpose: purpose,
+        toAccountId: null,
+        toPurpose: null,
+      }
+    : {
+        fromAccountId: null,
+        fromPurpose: null,
+        toAccountId: accountId,
+        toPurpose: purpose,
+      };
+}

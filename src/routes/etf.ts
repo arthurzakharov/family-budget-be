@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { QuoteSource } from "@/api/yahoo";
 import { getRequestLog } from "@/contexts/request";
 import type { Db } from "@/db/client";
-import { etfAllocations, etfs, transfers } from "@/db/schema";
+import { etfAllocations, etfs, transactions } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { recordId } from "@/lib/access";
 import { visibleRecord, visibleTo } from "@/lib/records";
@@ -67,13 +67,13 @@ const TRANSFER_NOT_FOUND = "errors.recordNotFound";
 
 /** Whether a transfer moves money into or out of ETF savings. */
 const touchesEtf = or(
-  eq(transfers.fromPurpose, "etf"),
-  eq(transfers.toPurpose, "etf"),
+  eq(transactions.fromPurpose, "etf"),
+  eq(transactions.toPurpose, "etf"),
 )!;
 
 /**
- * ETF savings: money put in and taken out, as transfers to and from
- * accounts' `etf` purpose (changed as transfers). The admin lists the funds
+ * ETF savings: money put in and taken out, as transactions to and from
+ * accounts' `etf` purpose (changed as transactions). The admin lists the funds
  * (ISIN and name) the workspace saves in; a transfer can be split among them
  * (how much went into or came out of each), at most its amount. Everyone
  * reads it, within their groups; splitting is for non-viewers. Current fund
@@ -185,11 +185,11 @@ export function createEtfRoutes({ db, quotes, now }: EtfRoutesParams) {
   /** A transfer to or from ETF savings the user can see, or 404 `errors.recordNotFound`. */
   async function findEtfTransfer(user: CurrentUser, id: string) {
     const [found] = await db
-      .select({ id: transfers.id, amountCents: transfers.amountCents })
-      .from(transfers)
+      .select({ id: transactions.id, amountCents: transactions.amountCents })
+      .from(transactions)
       .where(
         and(
-          visibleRecord(transfers, user, recordId(id, TRANSFER_NOT_FOUND)),
+          visibleRecord(transactions, user, recordId(id, TRANSFER_NOT_FOUND)),
           touchesEtf,
         ),
       );
@@ -211,7 +211,7 @@ export function createEtfRoutes({ db, quotes, now }: EtfRoutesParams) {
           await savingsTransactions(
             db,
             "etf",
-            visibleTo(transfers, c.var.user),
+            visibleTo(transactions, c.var.user),
           ),
         ),
       )
@@ -263,14 +263,17 @@ export function createEtfRoutes({ db, quotes, now }: EtfRoutesParams) {
         await Promise.all(funds.map((fund) => refreshPrice(fund, at)));
         return c.json<Etf[]>(await listFunds(workspaceId));
       })
-      // The splits of the transfers the user can see.
+      // The splits of the transactions the user can see.
       .get("/etf/allocations", reader, async (c) =>
         c.json<EtfAllocation[]>(
           await db
             .select(allocationColumns)
             .from(etfAllocations)
-            .innerJoin(transfers, eq(transfers.id, etfAllocations.transferId))
-            .where(visibleTo(transfers, c.var.user)),
+            .innerJoin(
+              transactions,
+              eq(transactions.id, etfAllocations.transferId),
+            )
+            .where(visibleTo(transactions, c.var.user)),
         ),
       )
       /**

@@ -3,7 +3,7 @@ import type { Db } from "@/db/client";
 import type {
   Account,
   DepositRate,
-  Transfer,
+  Transaction,
   DepositTransaction,
   ErrorResponse,
   InterestSummary,
@@ -33,7 +33,10 @@ async function withSavings(ws: Awaited<ReturnType<typeof setupWorkspace>>) {
   };
 }
 
-/** A transfer into `purpose` at `account`, from outside the books (`from` null) or from an account's everyday money. */
+/**
+ * Money into `purpose` at `account`: income from the outside world (`from`
+ * null, e.g. a gift) or a transfer from an account's everyday money.
+ */
 const into = (
   groupId: string,
   account: Account,
@@ -48,6 +51,7 @@ const into = (
   toAccountId: account.id,
   toPurpose: purpose,
   amountCents: 36_500_000,
+  ...(from ? {} : { categoryId: "giftsReceived" }),
   ...over,
 });
 
@@ -56,22 +60,22 @@ describe("savings transactions", () => {
     const ws = await setupWorkspace(db);
     const { tr, bank } = await withSavings(ws);
 
-    const before = await ws.contributor.json<Transfer>(
+    const before = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       into(ws.g1.id, tr, "deposit", { note: "Summer" }),
       201,
     );
-    const fromBank = await ws.other.json<Transfer>(
+    const fromBank = await ws.other.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       into(ws.g2.id, tr, "deposit", { date: "2026-01-05" }, bank),
       201,
     );
     // Moved from the deposit to ETFs: out of one, into the other.
-    const moved = await ws.contributor.json<Transfer>(
+    const moved = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       {
         ...into(ws.g1.id, tr, "etf", { date: "2026-01-10", amountCents: 1000 }),
         fromAccountId: tr.id,
@@ -97,6 +101,8 @@ describe("savings transactions", () => {
         amountCents: 36_500_000,
         otherAccountId: null,
         otherPurpose: null,
+        placeId: null,
+        categoryId: "giftsReceived",
         note: "Summer",
       },
       {
@@ -110,6 +116,8 @@ describe("savings transactions", () => {
         amountCents: 1000,
         otherAccountId: tr.id,
         otherPurpose: "etf",
+        placeId: null,
+        categoryId: null,
         note: "",
       },
     ]);
@@ -252,21 +260,24 @@ describe("deposit interest", () => {
     const { tr } = await withSavings(ws);
     await ws.contributor.json(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       into(ws.g1.id, tr, "deposit", { amountCents: 27_375_000 }),
       201,
     );
     await ws.other.json(
       "POST",
-      "/expenses/transfers",
+      "/transactions",
       into(ws.g2.id, tr, "deposit", { amountCents: 9_125_000 }),
       201,
     );
     // ETF savings earn no deposit interest.
     await ws.other.json(
       "POST",
-      "/expenses/transfers",
-      into(ws.g2.id, tr, "etf", { amountCents: 9_125_000 }),
+      "/transactions",
+      into(ws.g2.id, tr, "etf", {
+        amountCents: 9_125_000,
+        allowDuplicate: true,
+      }),
       201,
     );
 
