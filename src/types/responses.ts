@@ -169,8 +169,6 @@ export type EtfAllocation = {
   etfId: string;
   /** Positive, in cents of the transfer's currency. */
   amountCents: number;
-  /** Fund units bought or sold; `null` when not entered, and then the part is not valued. */
-  units: number | null;
   /**
    * The share of the transfer it was typed as, in percent (above 0, at most
    * 100), so it opens as a share again; `null` when typed as an amount.

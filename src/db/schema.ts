@@ -617,8 +617,6 @@ export const etfAllocations = pgTable(
       .references(() => etfs.id, { onDelete: "restrict" }),
     /** Positive, in cents of the transfer's currency. */
     amountCents: integer().notNull(),
-    /** Fund units bought or sold, positive; `null` when not entered (the part is then not valued). */
-    units: numeric({ precision: 38, scale: 18, mode: "number" }),
     /**
      * The share of the transfer the part was typed as, in percent (above 0, at
      * most 100); `null` when typed as an amount. `amountCents` is what counts.
@@ -627,10 +625,6 @@ export const etfAllocations = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.transferId, table.etfId] }),
-    check(
-      "etf_allocations_units_positive",
-      sql`${table.units} IS NULL OR ${table.units} > 0`,
-    ),
     check(
       "etf_allocations_amount_cents_positive",
       sql`${table.amountCents} > 0`,
