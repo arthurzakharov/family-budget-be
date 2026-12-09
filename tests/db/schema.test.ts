@@ -34,6 +34,7 @@ describe("schema", () => {
       "expense_categories.workspaceId -> workspaces.id (cascade)",
       "groups.workspaceId -> workspaces.id (cascade)",
       "places.workspaceId -> workspaces.id (cascade)",
+      "planned_payment_amounts.plannedPaymentId -> planned_payments.id (cascade)",
       "planned_payments.fromAccountId -> accounts.id (restrict)",
       "planned_payments.groupId -> groups.id (restrict)",
       "planned_payments.placeId -> places.id (set null)",

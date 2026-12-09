@@ -1,68 +1,77 @@
-import { and, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, min } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { plannedPayments, transactions } from "@/db/schema";
-import { occurrencesBetween } from "@/lib/schedule";
-import type { AccountPurpose, CurrencyCode } from "@/types/responses";
+import {
+  plannedPaymentAmounts,
+  plannedPayments,
+  transactions,
+} from "@/db/schema";
+import {
+  covers,
+  occurrencesBetween,
+  periodOf,
+  type Schedule,
+} from "@/lib/schedule";
+import type {
+  AccountPurpose,
+  CurrencyCode,
+  PlannedAmountChange,
+} from "@/types/responses";
 
 /**
- * What makes a transaction an occurrence of a planned payment: its sides,
- * place, amount and currency (and so its kind). Category, group and note may
- * differ.
+ * Where a transaction's money moves: its sides, place and currency (and so
+ * its kind). A planned payment's occurrence moves its money, and its amount
+ * on that day. Category, group and note may differ.
  */
-export type PlanTemplate = {
+export type PlanSides = {
   fromAccountId: string | null;
   fromPurpose: AccountPurpose | null;
   toAccountId: string | null;
   toPurpose: AccountPurpose | null;
   placeId: string | null;
-  amountCents: number;
   currency: CurrencyCode;
 };
 
-type Plan = PlanTemplate & {
-  id: string;
-  startDate: string;
-  intervalMonths: number;
-  endDate: string | null;
-};
+/** A planned payment as far as matching and its occurrences go. */
+export type Plan = PlanSides &
+  Schedule & {
+    id: string;
+    amountCents: number;
+    amountChanges: PlannedAmountChange[];
+  };
 
-const TEMPLATE_KEYS = [
+const SIDE_KEYS = [
   "fromAccountId",
   "fromPurpose",
   "toAccountId",
   "toPurpose",
   "placeId",
-  "amountCents",
   "currency",
-] as const satisfies readonly (keyof PlanTemplate)[];
+] as const satisfies readonly (keyof PlanSides)[];
 
-/** Whether two records move the same money: same sides, place, amount and currency. */
-export const sameTemplate = (a: PlanTemplate, b: PlanTemplate): boolean =>
-  TEMPLATE_KEYS.every((key) => a[key] === b[key]);
+/** Whether two records move money the same way: same sides, place and currency. */
+export const sameSides = (a: PlanSides, b: PlanSides): boolean =>
+  SIDE_KEYS.every((key) => a[key] === b[key]);
 
-/** Months since year 0 of a `YYYY-MM-DD` date. */
-const monthIndex = (date: string) =>
-  Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7)) - 1;
-
-/**
- * The period of a schedule `date` falls in: 0 for the `intervalMonths`
- * calendar months from the start's month on, 1 for the next ones, negative
- * before the start.
- */
-export const periodOf = (
-  plan: { startDate: string; intervalMonths: number },
+/** The plan's amount on `date`: its latest change by then, or its own amount before any. */
+export const amountOn = (
+  plan: Pick<Plan, "amountCents" | "amountChanges">,
   date: string,
 ): number =>
-  Math.floor(
-    (monthIndex(date) - monthIndex(plan.startDate)) / plan.intervalMonths,
-  );
+  plan.amountChanges.findLast((c) => c.fromDate <= date)?.amountCents ??
+  plan.amountCents;
 
-/** Whether `date` is within the schedule: in its first period or later, and not after its end. */
-const covers = (plan: Plan, date: string) =>
-  periodOf(plan, date) >= 0 && (plan.endDate === null || date <= plan.endDate);
+/** Whether a transaction of `date` is an occurrence of the plan: its money, its amount that day, within its periods. */
+export const isOccurrence = (
+  plan: Plan,
+  t: PlanSides & { amountCents: number; date: string },
+): boolean =>
+  sameSides(plan, t) &&
+  covers(plan, t.date) &&
+  amountOn(plan, t.date) === t.amountCents;
 
-const planColumns = {
+export const planColumns = {
   id: plannedPayments.id,
+  anchorDate: plannedPayments.anchorDate,
   startDate: plannedPayments.startDate,
   intervalMonths: plannedPayments.intervalMonths,
   endDate: plannedPayments.endDate,
@@ -74,6 +83,69 @@ const planColumns = {
   amountCents: plannedPayments.amountCents,
   currency: plannedPayments.currency,
 };
+
+/** The amount changes of each planned payment, by date. */
+export async function amountChanges(
+  db: Db,
+  planIds: string[],
+): Promise<Map<string, PlannedAmountChange[]>> {
+  const rows =
+    planIds.length === 0
+      ? []
+      : await db
+          .select({
+            id: plannedPaymentAmounts.plannedPaymentId,
+            fromDate: plannedPaymentAmounts.fromDate,
+            amountCents: plannedPaymentAmounts.amountCents,
+          })
+          .from(plannedPaymentAmounts)
+          .where(inArray(plannedPaymentAmounts.plannedPaymentId, planIds))
+          .orderBy(plannedPaymentAmounts.fromDate);
+  const byPlan = new Map<string, PlannedAmountChange[]>();
+  for (const { id, ...change } of rows) {
+    byPlan.set(id, [...(byPlan.get(id) ?? []), change]);
+  }
+  return byPlan;
+}
+
+/** `rows` with their amount changes. */
+export async function withAmountChanges<R extends { id: string }>(
+  db: Db,
+  rows: R[],
+): Promise<(R & { amountChanges: PlannedAmountChange[] })[]> {
+  const changes = await amountChanges(
+    db,
+    rows.map((r) => r.id),
+  );
+  return rows.map((r) => ({ ...r, amountChanges: changes.get(r.id) ?? [] }));
+}
+
+/** The workspace's planned payments, oldest first, with their amount changes. */
+export async function workspacePlans(
+  db: Db,
+  workspaceId: string,
+): Promise<Plan[]> {
+  return withAmountChanges(
+    db,
+    await db
+      .select(planColumns)
+      .from(plannedPayments)
+      .where(eq(plannedPayments.workspaceId, workspaceId))
+      .orderBy(plannedPayments.createdAt),
+  );
+}
+
+/** The day of the workspace's first transaction; `null` without any. */
+export async function firstTransactionDate(
+  db: Db,
+  workspaceId: string,
+): Promise<string | null> {
+  const [row] = await db
+    .select({ date: min(transactions.date) })
+    .from(transactions)
+    .where(eq(transactions.workspaceId, workspaceId));
+  return row?.date ?? null;
+}
 
 /** "<plan id>:<period>" for the period a linked transaction fills. */
 const periodKey = (plan: Plan, date: string) =>
@@ -107,31 +179,25 @@ export const plannedLinks = (
     );
 
 /**
- * Finds the planned payment each new transaction is an occurrence of: one
- * with its template whose period of the transaction's day no transaction
- * fills yet. Loads the workspace's planned payments and links once; each
- * match fills its period, so a batch (an import) links one transaction per
- * period.
+ * Finds the planned payment each new transaction is an occurrence of, whose
+ * period of the transaction's day no transaction fills yet. Loads the
+ * workspace's planned payments and links once; each match fills its period,
+ * so a batch (an import) links one transaction per period.
  */
 export async function planMatcher(
   db: Db,
   workspaceId: string,
-): Promise<(t: PlanTemplate & { date: string }) => string | null> {
+): Promise<
+  (t: PlanSides & { amountCents: number; date: string }) => string | null
+> {
   const [plans, links] = await Promise.all([
-    db
-      .select(planColumns)
-      .from(plannedPayments)
-      .where(eq(plannedPayments.workspaceId, workspaceId))
-      .orderBy(plannedPayments.createdAt),
+    workspacePlans(db, workspaceId),
     plannedLinks(db, workspaceId),
   ]);
   const filled = filledPeriods(plans, links);
   return (t) => {
     const plan = plans.find(
-      (p) =>
-        sameTemplate(p, t) &&
-        covers(p, t.date) &&
-        !filled.has(periodKey(p, t.date)),
+      (p) => isOccurrence(p, t) && !filled.has(periodKey(p, t.date)),
     );
     if (!plan) return null;
     filled.add(periodKey(plan, t.date));
@@ -140,20 +206,19 @@ export async function planMatcher(
 }
 
 /**
- * Links the workspace's other transactions of the plan's template that no
- * planned payment has yet: the earliest of each period it has none in, past
- * ones too (so the history shows them), e.g. every month's salary once one
- * is marked as planned. Not after its end.
+ * Links the workspace's other transactions that are the plan's occurrences
+ * and that no planned payment has yet: the earliest of each period it has
+ * none in, past ones too (so the history shows them), e.g. every month's
+ * salary once one is marked as planned.
  */
 export async function linkMatching(
   db: Db,
   workspaceId: string,
   planId: string,
 ): Promise<void> {
-  const [plan] = await db
-    .select(planColumns)
-    .from(plannedPayments)
-    .where(eq(plannedPayments.id, planId));
+  const plan = (await workspacePlans(db, workspaceId)).find(
+    (p) => p.id === planId,
+  )!;
   const rows = await db
     .select({
       id: transactions.id,
@@ -168,32 +233,26 @@ export async function linkMatching(
       currency: transactions.currency,
     })
     .from(transactions)
-    .where(
-      and(
-        eq(transactions.workspaceId, workspaceId),
-        eq(transactions.amountCents, plan!.amountCents),
-      ),
-    )
+    .where(eq(transactions.workspaceId, workspaceId))
     .orderBy(transactions.date, transactions.createdAt);
   const filled = new Set(
     rows
-      .filter((r) => r.plannedPaymentId === plan!.id)
-      .map((r) => periodOf(plan!, r.date)),
+      .filter((r) => r.plannedPaymentId === plan.id)
+      .map((r) => periodOf(plan, r.date)),
   );
   for (const r of rows) {
-    const period = periodOf(plan!, r.date);
+    const period = periodOf(plan, r.date);
     if (
       r.plannedPaymentId !== null ||
-      !sameTemplate(plan!, r) ||
-      filled.has(period) ||
-      (plan!.endDate !== null && r.date > plan!.endDate)
+      !isOccurrence(plan, r) ||
+      filled.has(period)
     ) {
       continue;
     }
     filled.add(period);
     await db
       .update(transactions)
-      .set({ plannedPaymentId: plan!.id })
+      .set({ plannedPaymentId: plan.id })
       .where(
         and(eq(transactions.id, r.id), isNull(transactions.plannedPaymentId)),
       );
@@ -202,21 +261,28 @@ export async function linkMatching(
 
 /**
  * The occurrences of planned payments from `from` to `to` (both included)
- * that no transaction of their period fulfils yet, by date. `links` are the
- * days of the transactions linked to planned payments.
+ * that no transaction of their period fulfils yet, by date, each with its
+ * amount on its day. `links` are the days of the transactions linked to
+ * planned payments; a plan without a start starts at `firstDate` (the
+ * workspace's first transaction).
  */
 export function unfulfilled<P extends Plan>(
   plans: P[],
   links: { id: string | null; date: string }[],
   from: string,
   to: string,
-): { plan: P; date: string }[] {
+  firstDate: string | null,
+): { plan: P; date: string; amountCents: number }[] {
   const filled = filledPeriods(plans, links);
   return plans
     .flatMap((plan) =>
-      occurrencesBetween(plan, from, to)
+      occurrencesBetween(
+        { ...plan, startDate: plan.startDate ?? firstDate },
+        from,
+        to,
+      )
         .filter((date) => !filled.has(periodKey(plan, date)))
-        .map((date) => ({ plan, date })),
+        .map((date) => ({ plan, date, amountCents: amountOn(plan, date) })),
     )
     .toSorted((a, b) => a.date.localeCompare(b.date));
 }

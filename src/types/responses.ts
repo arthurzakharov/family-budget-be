@@ -614,10 +614,12 @@ export type IntervalMonths = 1 | 3 | 4 | 6 | 12;
  * A transaction that repeats every `intervalMonths` months: a phantom the
  * budget counts on. It is made by marking a transaction as planned, and
  * makes no transactions itself; a real transaction of a period that matches
- * it (same kind, sides, place, amount and currency; any day of the period)
- * links to it instead (`Transaction.plannedPaymentId`), whether added by hand,
- * imported or marked. A period is `intervalMonths` calendar months from the
- * start's month on: for a monthly one, each month.
+ * it (same kind, sides, place and currency, and its amount on that day; any
+ * day of the period) links to it instead (`Transaction.plannedPaymentId`),
+ * whether added by hand, imported or marked. A period is `intervalMonths`
+ * calendar months counted from the anchor's month: for a monthly one, each
+ * month. Its amount may change over time (`amountChanges`), so earlier
+ * months keep what was expected then.
  */
 export type PlannedPayment = {
   id: string;
@@ -634,14 +636,22 @@ export type PlannedPayment = {
   placeId: string | null;
   /** Income and expenses: the category (`null` while it has none); `null` for transfers. */
   categoryId: string | null;
-  /** Positive, in cents of `currency`. */
+  /** Positive, in cents of `currency`: the amount until its first change (`amountChanges`). */
   amountCents: number;
+  /** Later amounts, by date: from `fromDate` on (until the next change) it is `amountCents`. */
+  amountChanges: PlannedAmountChange[];
   currency: CurrencyCode;
   note: string;
-  /** The day of the transaction it was made from, `YYYY-MM-DD`; later ones are expected on the same day of the month (or the month's last day). */
-  startDate: string;
+  /**
+   * The day it repeats on, `YYYY-MM-DD` (the day of the transaction it was made
+   * from): it is expected on that day of the month (or the month's last day),
+   * once in each period of `intervalMonths` months counted from its month.
+   */
+  anchorDate: string;
+  /** Expected from this day's period on; `null`: since the workspace's first transaction. */
+  startDate: string | null;
   intervalMonths: IntervalMonths;
-  /** Last day one is expected on; `null` means "for ever". */
+  /** Expected up to this day's period (the last one); `null` means "for ever". */
   endDate: string | null;
   /** The latest transaction linked to it, `YYYY-MM-DD`; `null` when none is. */
   lastDate: string | null;
@@ -649,9 +659,17 @@ export type PlannedPayment = {
   count: number;
 };
 
+/** A planned payment's amount from a day on. */
+export type PlannedAmountChange = {
+  /** `YYYY-MM-DD` */
+  fromDate: string;
+  /** Positive, in cents of the planned payment's currency. */
+  amountCents: number;
+};
+
 /**
  * An occurrence of a planned payment that no transaction of its period has
- * fulfilled yet: money still expected (even when its day has passed).
+ * fulfilled yet (`amountCents`: the amount on its day): money still expected (even when its day has passed).
  */
 export type UpcomingPayment = Pick<
   PlannedPayment,

@@ -442,9 +442,12 @@ export const plannedPayments = pgTable(
     /** The accounts' currency. */
     currency: currency(),
     note: varchar({ length: 200 }).notNull().default(""),
-    startDate: date({ mode: "string" }).notNull(),
+    /** The day it repeats on: its periods are `intervalMonths` calendar months counted from this day's month. */
+    anchorDate: date({ mode: "string" }).notNull(),
+    /** Expected from this day's period on; `null`: since the workspace's first transaction. */
+    startDate: date({ mode: "string" }),
     intervalMonths: integer().notNull(),
-    /** Last day it is expected on; `null` means "for ever". */
+    /** Expected up to this day's period; `null` means "for ever". */
     endDate: date({ mode: "string" }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -476,9 +479,37 @@ export const plannedPayments = pgTable(
     ),
     check(
       "planned_payments_end_after_start",
-      sql`${table.endDate} is null or ${table.endDate} >= ${table.startDate}`,
+      sql`${table.endDate} is null or ${table.startDate} is null or ${table.endDate} >= ${table.startDate}`,
     ),
     index("planned_payments_workspace_id_idx").on(table.workspaceId),
+  ],
+);
+
+/**
+ * How a planned payment's amount changed: from `fromDate` on it is
+ * `amountCents` (until a later change). Before its first change the planned
+ * payment's own amount holds, so past months keep the amount they had.
+ */
+export const plannedPaymentAmounts = pgTable(
+  "planned_payment_amounts",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    plannedPaymentId: uuid()
+      .notNull()
+      .references(() => plannedPayments.id, { onDelete: "cascade" }),
+    fromDate: date({ mode: "string" }).notNull(),
+    amountCents: integer().notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    check(
+      "planned_payment_amounts_amount_cents_positive",
+      sql`${table.amountCents} > 0`,
+    ),
+    uniqueIndex("planned_payment_amounts_payment_from_idx").on(
+      table.plannedPaymentId,
+      table.fromDate,
+    ),
   ],
 );
 

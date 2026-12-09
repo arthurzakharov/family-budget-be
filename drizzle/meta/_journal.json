@@ -246,6 +246,13 @@
       "when": 1796836984638,
       "tag": "0034_drop_planned_entries",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796838173949,
+      "tag": "0035_planned_amounts",
+      "breakpoints": true
     }
   ]
 }

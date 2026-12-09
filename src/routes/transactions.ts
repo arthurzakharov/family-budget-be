@@ -5,6 +5,7 @@ import type { Db } from "@/db/client";
 import {
   accountPurpose,
   etfAllocations,
+  plannedPaymentAmounts,
   plannedPayments,
   transactions,
 } from "@/db/schema";
@@ -16,11 +17,14 @@ import { momentOf } from "@/lib/dates";
 import { findLikeEntries } from "@/lib/lookalikes";
 import { placeIdFor, rememberCategory } from "@/lib/places";
 import {
+  amountOn,
+  isOccurrence,
   linkMatching,
   planMatcher,
-  sameTemplate,
+  sameSides,
+  workspacePlans,
 } from "@/lib/planned-payments";
-import { INTERVAL_MONTHS } from "@/lib/schedule";
+import { covers, INTERVAL_MONTHS, periodOf } from "@/lib/schedule";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
@@ -31,7 +35,6 @@ import type {
   AccountPurpose,
   Category,
   CurrencyCode,
-  IntervalMonths,
   Transaction,
   TransactionKind,
 } from "@/types/responses";
@@ -97,11 +100,12 @@ const transactionSchema = z
     allowDuplicate: z.boolean({ error: "errors.allowDuplicate" }).optional(),
     /**
      * Marks it as a planned payment repeating every so many months (see
-     * `PlannedPayment`): one with its template is linked (and repeats so),
-     * or else one is made from it; `null` unmarks it (when editing), and its
-     * planned payment goes when no transaction is left linked to it. Left
-     * out when editing: stays as it is. When adding without a number, it is
-     * linked to a planned payment it matches, if any.
+     * `PlannedPayment`): the one it is an occurrence of is linked (and
+     * repeats so), or else one is made from it (without a start or an end);
+     * `null` unmarks it (when editing), and its planned payment goes when no
+     * transaction is left linked to it. Left out when editing: stays as it
+     * is. When adding without a number, it is linked to a planned payment it
+     * matches, if any.
      */
     plannedInterval: z
       .union(
@@ -109,6 +113,18 @@ const transactionSchema = z
         { error: "errors.interval" },
       )
       .nullish(),
+    /**
+     * With it marked: its amount is the planned payment's from its day on
+     * (the price went up). Links it to its planned payment, or to the one
+     * moving its money (same sides, place and currency) in its period
+     * whatever the amount; earlier days keep their amounts.
+     */
+    plannedFromHere: z.boolean({ error: "errors.plannedFromHere" }).optional(),
+    /**
+     * With it marked: `true` makes its period the planned payment's last
+     * (nothing is expected after it); `false` takes that end away again.
+     */
+    plannedLast: z.boolean({ error: "errors.plannedLast" }).optional(),
   })
   .transform((t, ctx) => {
     const fromPurpose = withPurpose(
@@ -193,7 +209,8 @@ type TransactionRoutesParams = {
  * expense that looks like one already there (same day, kind, place, amount)
  * answers 409 `errors.duplicateEntry` unless `allowDuplicate` says it is a
  * separate payment. Each may be marked as a planned payment's occurrence
- * (`plannedInterval`).
+ * (`plannedInterval`), its amount made the planned one from its day on
+ * (`plannedFromHere`), or its period made the last (`plannedLast`).
  */
 export function createTransactionRoutes({ db }: TransactionRoutesParams) {
   /**
@@ -251,6 +268,8 @@ export function createTransactionRoutes({ db }: TransactionRoutesParams) {
     userId: _userId,
     allowDuplicate: _allowDuplicate,
     plannedInterval: _plannedInterval,
+    plannedFromHere: _plannedFromHere,
+    plannedLast: _plannedLast,
     currency: _currency,
     categoryId: _categoryId,
     ...rest
@@ -284,52 +303,87 @@ export function createTransactionRoutes({ db }: TransactionRoutesParams) {
     }
   }
 
+  /** Unlinks `saved` from its planned payment, which goes when no transaction is left linked to it. */
+  async function unmark(saved: Transaction): Promise<Transaction> {
+    const planId = saved.plannedPaymentId;
+    if (planId === null) return saved;
+    await db
+      .update(transactions)
+      .set({ plannedPaymentId: null })
+      .where(eq(transactions.id, saved.id));
+    const [left] = await db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(eq(transactions.plannedPaymentId, planId))
+      .limit(1);
+    if (!left) {
+      await db.delete(plannedPayments).where(eq(plannedPayments.id, planId));
+    }
+    return { ...saved, plannedPaymentId: null };
+  }
+
   /**
-   * Marks `saved` as a planned payment's occurrence repeating every
-   * `interval` months, or (`null`) unmarks it; `undefined` changes nothing.
+   * Marks `saved` as a planned payment's occurrence (see the body's
+   * `plannedInterval`, `plannedFromHere` and `plannedLast`), or unmarks it.
+   * Without an interval only a transaction that is marked already changes.
    * Answers with it as it is now.
    */
   async function setPlanned(
     user: CurrentUser,
     saved: Transaction,
-    interval: IntervalMonths | null | undefined,
+    body: Pick<
+      TransactionBody,
+      "plannedInterval" | "plannedFromHere" | "plannedLast"
+    >,
   ): Promise<Transaction> {
-    if (interval === undefined) return saved;
-    const planId = saved.plannedPaymentId;
-    if (interval === null) {
-      if (planId === null) return saved;
-      await db
-        .update(transactions)
-        .set({ plannedPaymentId: null })
-        .where(eq(transactions.id, saved.id));
-      const [left] = await db
-        .select({ id: transactions.id })
-        .from(transactions)
-        .where(eq(transactions.plannedPaymentId, planId))
-        .limit(1);
-      if (!left) {
-        await db.delete(plannedPayments).where(eq(plannedPayments.id, planId));
-      }
-      return { ...saved, plannedPaymentId: null };
-    }
-    if (planId !== null) {
-      await db
-        .update(plannedPayments)
-        .set({ intervalMonths: interval })
-        .where(eq(plannedPayments.id, planId));
+    const interval = body.plannedInterval;
+    if (interval === null) return unmark(saved);
+    if (interval === undefined && saved.plannedPaymentId === null) {
       return saved;
     }
-    const plans = await db
-      .select()
-      .from(plannedPayments)
-      .where(eq(plannedPayments.workspaceId, user.workspaceId));
-    const found = plans.find((p) => sameTemplate(p, saved));
+    const plans = await workspacePlans(db, user.workspaceId);
+    const plan =
+      plans.find((p) => p.id === saved.plannedPaymentId) ??
+      plans.find((p) => isOccurrence(p, saved)) ??
+      (body.plannedFromHere
+        ? plans.find((p) => sameSides(p, saved) && covers(p, saved.date))
+        : undefined);
     let id: string;
-    if (found) {
-      id = found.id;
+    if (plan) {
+      id = plan.id;
+      if (
+        body.plannedFromHere &&
+        amountOn(plan, saved.date) !== saved.amountCents
+      ) {
+        await db
+          .insert(plannedPaymentAmounts)
+          .values({
+            plannedPaymentId: id,
+            fromDate: saved.date,
+            amountCents: saved.amountCents,
+          })
+          .onConflictDoUpdate({
+            target: [
+              plannedPaymentAmounts.plannedPaymentId,
+              plannedPaymentAmounts.fromDate,
+            ],
+            set: { amountCents: saved.amountCents },
+          });
+      }
+      const ends =
+        body.plannedLast === true
+          ? saved.date
+          : body.plannedLast === false &&
+              plan.endDate !== null &&
+              periodOf(plan, plan.endDate) === periodOf(plan, saved.date)
+            ? null
+            : plan.endDate;
+      if (ends !== null && plan.startDate !== null && ends < plan.startDate) {
+        throw new ApiError(400, "errors.endDate");
+      }
       await db
         .update(plannedPayments)
-        .set({ intervalMonths: interval })
+        .set({ intervalMonths: interval ?? plan.intervalMonths, endDate: ends })
         .where(eq(plannedPayments.id, id));
     } else {
       const [made] = await db
@@ -347,8 +401,10 @@ export function createTransactionRoutes({ db }: TransactionRoutesParams) {
           amountCents: saved.amountCents,
           currency: saved.currency,
           note: saved.note,
-          startDate: saved.date,
-          intervalMonths: interval,
+          anchorDate: saved.date,
+          // A new one is marked: `interval` is a number.
+          intervalMonths: interval!,
+          endDate: body.plannedLast ? saved.date : null,
         })
         .returning({ id: plannedPayments.id });
       id = made!.id;
@@ -435,11 +491,10 @@ export function createTransactionRoutes({ db }: TransactionRoutesParams) {
             userId: owner,
           })
           .returning(transactionColumns);
-        const saved = await setPlanned(
-          user,
-          created!,
-          body.plannedInterval ?? undefined,
-        );
+        const saved = await setPlanned(user, created!, {
+          ...body,
+          plannedInterval: body.plannedInterval ?? undefined,
+        });
         return c.json<Transaction>(saved, 201);
       },
     )
@@ -476,9 +531,7 @@ export function createTransactionRoutes({ db }: TransactionRoutesParams) {
           })
           .where(eq(transactions.id, existing.id))
           .returning(transactionColumns);
-        return c.json<Transaction>(
-          await setPlanned(user, updated!, body.plannedInterval),
-        );
+        return c.json<Transaction>(await setPlanned(user, updated!, body));
       },
     )
     .delete("/transactions/:id", editor, async (c) => {

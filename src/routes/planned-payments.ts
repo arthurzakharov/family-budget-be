@@ -2,10 +2,19 @@ import { Hono } from "hono";
 import { count, eq, inArray, max } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import { plannedPayments, transactions } from "@/db/schema";
+import {
+  plannedPaymentAmounts,
+  plannedPayments,
+  transactions,
+} from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, recordId } from "@/lib/access";
-import { plannedLinks, unfulfilled } from "@/lib/planned-payments";
+import {
+  firstTransactionDate,
+  plannedLinks,
+  unfulfilled,
+  withAmountChanges,
+} from "@/lib/planned-payments";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import { INTERVAL_MONTHS } from "@/lib/schedule";
 import * as Schemas from "@/lib/schemas";
@@ -15,13 +24,32 @@ import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
 import type { PlannedPayment, UpcomingPayment } from "@/types/responses";
 
-/** What the admin may change of a planned payment; its template comes from its transactions. */
+/**
+ * What the admin may change of a planned payment; where its money moves comes
+ * from its transactions. `amountChanges` replace its changes (one a day).
+ */
 const paymentSchema = z
   .object({
     groupId: Schemas.groupId,
     amountCents: Schemas.amountCents,
+    amountChanges: z
+      .array(
+        z.object({
+          fromDate: Schemas.date("errors.amountChange"),
+          amountCents: Schemas.amountCents,
+        }),
+        { error: "errors.amountChange" },
+      )
+      .max(100, { error: "errors.amountChange" })
+      .refine(
+        (changes) =>
+          new Set(changes.map((c) => c.fromDate)).size === changes.length,
+        { error: "errors.amountChange" },
+      ),
     note: Schemas.note,
-    startDate: Schemas.date(),
+    startDate: Schemas.date("errors.startDate")
+      .nullish()
+      .transform((value) => value ?? null),
     intervalMonths: z.union(
       INTERVAL_MONTHS.map((months) => z.literal(months)),
       { error: "errors.interval" },
@@ -30,10 +58,14 @@ const paymentSchema = z
       .nullish()
       .transform((value) => value ?? null),
   })
-  .refine((p) => p.endDate === null || p.endDate >= p.startDate, {
-    error: "errors.endDate",
-    path: ["endDate"],
-  });
+  .refine(
+    (p) =>
+      p.endDate === null || p.startDate === null || p.endDate >= p.startDate,
+    {
+      error: "errors.endDate",
+      path: ["endDate"],
+    },
+  );
 
 const upcomingQuery = z.object({
   from: Schemas.date(),
@@ -54,6 +86,7 @@ const columns = {
   amountCents: plannedPayments.amountCents,
   currency: plannedPayments.currency,
   note: plannedPayments.note,
+  anchorDate: plannedPayments.anchorDate,
   startDate: plannedPayments.startDate,
   intervalMonths: plannedPayments.intervalMonths,
   endDate: plannedPayments.endDate,
@@ -64,7 +97,7 @@ const NOT_FOUND = "errors.plannedPaymentNotFound";
 /** A row as read: any integer in `intervalMonths` (the API only ever writes allowed ones). */
 type Row = { intervalMonths: number } & Omit<
   PlannedPayment,
-  "intervalMonths" | "lastDate" | "count"
+  "intervalMonths" | "amountChanges" | "lastDate" | "count"
 >;
 
 /**
@@ -74,7 +107,7 @@ type Row = { intervalMonths: number } & Omit<
  * them is the admin's.
  */
 export function createPlannedPaymentRoutes(db: Db) {
-  /** The payments with when they last happened and how many times. */
+  /** The payments with their amount changes, and when they last happened and how many times. */
   async function withLinks(rows: Row[]): Promise<PlannedPayment[]> {
     const stats =
       rows.length === 0
@@ -93,7 +126,7 @@ export function createPlannedPaymentRoutes(db: Db) {
               ),
             )
             .groupBy(transactions.plannedPaymentId);
-    return rows.map((row) => {
+    return (await withAmountChanges(db, rows)).map((row) => {
       const found = stats.find((s) => s.id === row.id);
       return {
         ...(row as Omit<PlannedPayment, "lastDate" | "count">),
@@ -124,7 +157,7 @@ export function createPlannedPaymentRoutes(db: Db) {
               .select(columns)
               .from(plannedPayments)
               .where(visibleTo(plannedPayments, c.var.user))
-              .orderBy(plannedPayments.startDate, plannedPayments.createdAt),
+              .orderBy(plannedPayments.anchorDate, plannedPayments.createdAt),
           ),
         ),
       )
@@ -136,29 +169,33 @@ export function createPlannedPaymentRoutes(db: Db) {
         async (c) => {
           const { from, to } = c.req.valid("query");
           const user = c.var.user;
-          const [plans, links] = await Promise.all([
+          const [plans, links, firstDate] = await Promise.all([
             db
               .select(columns)
               .from(plannedPayments)
-              .where(visibleTo(plannedPayments, user)),
+              .where(visibleTo(plannedPayments, user))
+              .then((rows) => withAmountChanges(db, rows)),
             plannedLinks(db, user.workspaceId),
+            firstTransactionDate(db, user.workspaceId),
           ]);
           return c.json<UpcomingPayment[]>(
-            unfulfilled(plans, links, from, to).map(({ plan, date }) => ({
-              plannedPaymentId: plan.id,
-              groupId: plan.groupId,
-              kind: plan.kind,
-              fromAccountId: plan.fromAccountId,
-              fromPurpose: plan.fromPurpose,
-              toAccountId: plan.toAccountId,
-              toPurpose: plan.toPurpose,
-              placeId: plan.placeId,
-              categoryId: plan.categoryId,
-              amountCents: plan.amountCents,
-              currency: plan.currency,
-              note: plan.note,
-              date,
-            })),
+            unfulfilled(plans, links, from, to, firstDate).map(
+              ({ plan, date, amountCents }) => ({
+                plannedPaymentId: plan.id,
+                groupId: plan.groupId,
+                kind: plan.kind,
+                fromAccountId: plan.fromAccountId,
+                fromPurpose: plan.fromPurpose,
+                toAccountId: plan.toAccountId,
+                toPurpose: plan.toPurpose,
+                placeId: plan.placeId,
+                categoryId: plan.categoryId,
+                amountCents,
+                currency: plan.currency,
+                note: plan.note,
+                date,
+              }),
+            ),
           );
         },
       )
@@ -168,15 +205,29 @@ export function createPlannedPaymentRoutes(db: Db) {
         admin,
         validate("json", paymentSchema),
         async (c) => {
-          const body = c.req.valid("json");
+          const { amountChanges, ...body } = c.req.valid("json");
           const user = c.var.user;
           const existing = await findPayment(user, c.req.param("id"));
           await assertUsableGroup(db, user, body.groupId);
-          const [updated] = await db
-            .update(plannedPayments)
-            .set(body)
-            .where(eq(plannedPayments.id, existing.id))
-            .returning(columns);
+          const updated = await db.transaction(async (tx) => {
+            await tx
+              .delete(plannedPaymentAmounts)
+              .where(eq(plannedPaymentAmounts.plannedPaymentId, existing.id));
+            if (amountChanges.length > 0) {
+              await tx.insert(plannedPaymentAmounts).values(
+                amountChanges.map((change) => ({
+                  ...change,
+                  plannedPaymentId: existing.id,
+                })),
+              );
+            }
+            const [row] = await tx
+              .update(plannedPayments)
+              .set(body)
+              .where(eq(plannedPayments.id, existing.id))
+              .returning(columns);
+            return row;
+          });
           const [payment] = await withLinks([updated!]);
           return c.json<PlannedPayment>(payment!);
         },

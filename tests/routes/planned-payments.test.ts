@@ -75,8 +75,10 @@ describe("planned payments", () => {
       ...sides("expense", ws.cash.id),
       categoryId: "kids",
       amountCents: 25000,
+      amountChanges: [],
       currency: "EUR",
-      startDate: "2026-02-06",
+      anchorDate: "2026-02-06",
+      startDate: null,
       intervalMonths: 1,
       endDate: null,
       lastDate: "2026-02-06",
@@ -147,10 +149,10 @@ describe("planned payments", () => {
       });
       expect(other.plannedPaymentId).toBeNull();
     }
-    // Before its start it was not planned yet.
+    // Without a start, earlier periods are its too.
     expect(
       (await add(ws.contributor, fee(ws, "2025-12-05"))).plannedPaymentId,
-    ).toBeNull();
+    ).toBe(planId);
   });
 
   test("statement rows like it link when imported", async () => {
@@ -257,6 +259,7 @@ describe("planned payments", () => {
     const change = {
       groupId: ws.g1.id,
       amountCents: 26000,
+      amountChanges: [],
       note: "Kita, more",
       startDate: "2026-01-05",
       intervalMonths: 1,
@@ -331,6 +334,175 @@ describe("planned payments", () => {
     expect(await plansOf(ws.viewer)).toEqual([]);
     const all = await ws.viewer.json<Transaction[]>("GET", "/transactions");
     expect(all.every((t) => t.plannedPaymentId === null)).toBe(true);
+  });
+
+  test("its amount changes from a transaction's day on, and earlier months keep theirs", async () => {
+    const ws = await setupWorkspace(db);
+    const phone = (date: string, amountCents: number, over: object = {}) =>
+      fee(ws, date, { place: "Phone", amountCents, ...over });
+    const jan = await add(ws.contributor, {
+      ...phone("2026-01-10", 4000),
+      plannedInterval: 1,
+    });
+    const planId = jan.plannedPaymentId;
+    // The price went up: April's is not it until marked so.
+    const apr = await add(ws.contributor, phone("2026-04-10", 5000));
+    expect(apr.plannedPaymentId).toBeNull();
+    const raised = await edit(ws.contributor, apr.id, {
+      ...phone("2026-04-10", 5000),
+      plannedInterval: 1,
+      plannedFromHere: true,
+    });
+    expect(raised.plannedPaymentId).toBe(planId);
+    const [plan] = await plansOf(ws.viewer);
+    expect(plan).toMatchObject({
+      amountCents: 4000,
+      amountChanges: [{ fromDate: "2026-04-10", amountCents: 5000 }],
+    });
+    // February and March are still expected at the old price, May on at the new one.
+    expect(
+      (await upcoming(ws.viewer, "2026-02-01", "2026-05-31")).map((u) => [
+        u.date,
+        u.amountCents,
+      ]),
+    ).toEqual([
+      ["2026-02-10", 4000],
+      ["2026-03-10", 4000],
+      ["2026-05-10", 5000],
+    ]);
+    // New ones link at the amount of their day.
+    expect(
+      (await add(ws.contributor, phone("2026-03-12", 4000))).plannedPaymentId,
+    ).toBe(planId);
+    expect(
+      (await add(ws.contributor, phone("2026-05-12", 4000))).plannedPaymentId,
+    ).toBeNull();
+    expect(
+      (await add(ws.contributor, phone("2026-06-12", 5000))).plannedPaymentId,
+    ).toBe(planId);
+
+    // Not marked yet, a new price links to the one moving its money in its period.
+    const aug = await add(ws.contributor, phone("2026-08-10", 5500));
+    await edit(ws.contributor, aug.id, {
+      ...phone("2026-08-10", 5500),
+      plannedInterval: 1,
+      plannedFromHere: true,
+    });
+    // Marked again on the same day: the change is the new amount.
+    await edit(ws.contributor, aug.id, {
+      ...phone("2026-08-10", 5600),
+      plannedFromHere: true,
+    });
+    const [again] = await plansOf(ws.viewer);
+    expect(again!.amountChanges).toEqual([
+      { fromDate: "2026-04-10", amountCents: 5000 },
+      { fromDate: "2026-08-10", amountCents: 5600 },
+    ]);
+    // The same amount needs no change.
+    await edit(ws.contributor, jan.id, {
+      ...phone("2026-01-10", 4000),
+      plannedFromHere: true,
+    });
+    expect((await plansOf(ws.viewer))[0]!.amountChanges).toHaveLength(2);
+
+    // The admin rewrites the history; one change a day.
+    const history = {
+      groupId: ws.g1.id,
+      amountCents: 4000,
+      amountChanges: [{ fromDate: "2026-04-01", amountCents: 5000 }],
+      note: "",
+      startDate: "2026-01-01",
+      intervalMonths: 1,
+      endDate: null,
+    };
+    const rewritten = await ws.admin.json<PlannedPayment>(
+      "PUT",
+      `/expenses/planned/${planId}`,
+      history,
+    );
+    expect(rewritten).toMatchObject(history);
+    const twice = await ws.admin.request("PUT", `/expenses/planned/${planId}`, {
+      ...history,
+      amountChanges: [
+        { fromDate: "2026-04-01", amountCents: 5000 },
+        { fromDate: "2026-04-01", amountCents: 6000 },
+      ],
+    });
+    expect(await codeOf(twice)).toBe("errors.amountChange");
+  });
+
+  test("a transaction marked the last ends it", async () => {
+    const ws = await setupWorkspace(db);
+    const jan = await add(ws.contributor, {
+      ...fee(ws, "2026-01-05"),
+      plannedInterval: 1,
+    });
+    const mar = await add(ws.contributor, fee(ws, "2026-03-05"));
+    await edit(ws.contributor, mar.id, {
+      ...fee(ws, "2026-03-05"),
+      plannedLast: true,
+    });
+    const [plan] = await plansOf(ws.viewer);
+    expect(plan!.endDate).toBe("2026-03-05");
+    // Nothing is expected after it, and nothing later links.
+    expect(
+      (await upcoming(ws.viewer, "2026-01-01", "2026-06-30")).map(
+        (u) => u.date,
+      ),
+    ).toEqual(["2026-02-05"]);
+    expect(
+      (await add(ws.contributor, fee(ws, "2026-04-05"))).plannedPaymentId,
+    ).toBeNull();
+    // Unticked on another month's transaction, it stays; on its own month's, it goes.
+    await edit(ws.contributor, jan.id, {
+      ...fee(ws, "2026-01-05"),
+      plannedLast: false,
+    });
+    expect((await plansOf(ws.viewer))[0]!.endDate).toBe("2026-03-05");
+    await edit(ws.contributor, mar.id, {
+      ...fee(ws, "2026-03-05"),
+      plannedLast: false,
+    });
+    expect((await plansOf(ws.viewer))[0]!.endDate).toBeNull();
+
+    // Not before its start.
+    await ws.admin.json("PUT", `/expenses/planned/${jan.plannedPaymentId}`, {
+      groupId: ws.g1.id,
+      amountCents: 25000,
+      amountChanges: [],
+      note: "",
+      startDate: "2026-03-01",
+      intervalMonths: 1,
+      endDate: null,
+    });
+    const early = await ws.contributor.request(
+      "PUT",
+      `/transactions/${jan.id}`,
+      { ...fee(ws, "2026-01-05"), plannedLast: true },
+    );
+    expect(await codeOf(early)).toBe("errors.endDate");
+
+    // A new one may be its own last right away.
+    const once = await add(ws.contributor, {
+      ...fee(ws, "2026-05-05", { place: "Zoo" }),
+      plannedInterval: 12,
+      plannedLast: true,
+    });
+    const made = (await plansOf(ws.viewer)).find(
+      (p) => p.id === once.plannedPaymentId,
+    );
+    expect(made!.endDate).toBe("2026-05-05");
+  });
+
+  test("without a start it is expected from the first transaction on", async () => {
+    const ws = await setupWorkspace(db);
+    await add(ws.contributor, fee(ws, "2026-01-20", { place: "Rewe" }));
+    await add(ws.contributor, { ...fee(ws, "2026-03-05"), plannedInterval: 1 });
+    expect(
+      (await upcoming(ws.viewer, "2025-10-01", "2026-03-31")).map(
+        (u) => u.date,
+      ),
+    ).toEqual(["2026-01-05", "2026-02-05"]);
   });
 
   test("the interval is validated", async () => {
