@@ -46,6 +46,7 @@ describe("auth", () => {
         name: "Admin",
         role: "admin",
         groupIds: [],
+        avatarVersion: null,
       },
     });
     expect(await browser.json("GET", "/auth/status")).toEqual(status);

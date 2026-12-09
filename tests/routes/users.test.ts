@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
-import type { ErrorResponse, PublicUser } from "@/types/responses";
+import type { ErrorResponse, Member, PublicUser } from "@/types/responses";
 import {
   Browser,
   createTestApp,
@@ -24,10 +24,30 @@ describe("members", () => {
     const members = await ws.viewer.json("GET", "/members");
 
     expect(members).toEqual([
-      { id: ws.users.admin.id, name: "Admin", role: "admin" },
-      { id: ws.users.contributor.id, name: "Vera", role: "contributor" },
-      { id: ws.users.viewer.id, name: "Kid", role: "viewer" },
-      { id: ws.users.other.id, name: "Dad", role: "contributor" },
+      {
+        id: ws.users.admin.id,
+        name: "Admin",
+        role: "admin",
+        avatarVersion: null,
+      },
+      {
+        id: ws.users.contributor.id,
+        name: "Vera",
+        role: "contributor",
+        avatarVersion: null,
+      },
+      {
+        id: ws.users.viewer.id,
+        name: "Kid",
+        role: "viewer",
+        avatarVersion: null,
+      },
+      {
+        id: ws.users.other.id,
+        name: "Dad",
+        role: "contributor",
+        avatarVersion: null,
+      },
     ]);
   });
 });
@@ -64,6 +84,7 @@ describe("users", () => {
       name: "Mom",
       role: "contributor",
       groupIds: [ws.g1.id],
+      avatarVersion: null,
     });
 
     const cases: [unknown, string][] = [
@@ -224,5 +245,65 @@ describe("users", () => {
       },
     );
     expect(status.stage).toBe("user");
+  });
+});
+
+describe("avatars", () => {
+  const PNG = Uint8Array.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
+  ]);
+  const upload = (bytes: Uint8Array) => {
+    const body = new FormData();
+    body.append("file", new File([bytes], "me.png"));
+    return body;
+  };
+
+  test("a user sets their own avatar, the admin anyone's; everyone sees them", async () => {
+    const ws = await setupWorkspace(db);
+    const me = ws.users.contributor.id;
+
+    const saved = await ws.contributor.json<PublicUser>(
+      "PUT",
+      `/users/${me}/avatar`,
+      upload(PNG),
+    );
+    const version = saved.avatarVersion;
+    expect(typeof version).toBe("string");
+    const fetched = await ws.viewer.request("GET", `/users/${me}/avatar`);
+    expect(fetched.status).toBe(200);
+    expect(fetched.headers.get("Content-Type")).toBe("image/png");
+    expect(new Uint8Array(await fetched.arrayBuffer())).toEqual(PNG);
+    const members = await ws.viewer.json<Member[]>("GET", "/members");
+    expect(members.find((m) => m.id === me)?.avatarVersion).toBe(version);
+    const status = await ws.contributor.json<{ user: PublicUser }>(
+      "GET",
+      "/auth/status",
+    );
+    expect(status.user.avatarVersion).toBe(version);
+
+    // Someone else's avatar is only the admin's to change.
+    const other = await ws.viewer.request(
+      "PUT",
+      `/users/${me}/avatar`,
+      upload(PNG),
+    );
+    expect(other.status).toBe(403);
+    expect(
+      await codeOf(
+        await ws.contributor.request(
+          "PUT",
+          `/users/${me}/avatar`,
+          upload(new TextEncoder().encode("not an image")),
+        ),
+      ),
+    ).toBe("errors.iconFile");
+    const removed = await ws.admin.json<PublicUser>(
+      "DELETE",
+      `/users/${me}/avatar`,
+    );
+    expect(removed.avatarVersion).toBeNull();
+    const gone = await ws.viewer.request("GET", `/users/${me}/avatar`);
+    expect(gone.status).toBe(404);
+    expect(await codeOf(gone)).toBe("errors.avatarNotFound");
   });
 });

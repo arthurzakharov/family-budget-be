@@ -1,6 +1,6 @@
 import { and, eq, inArray, lt } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { sessions, userGroups, users } from "@/db/schema";
+import { sessions, userAvatars, userGroups, users } from "@/db/schema";
 import type { PublicUser, Role } from "@/types/responses";
 
 /** How long a login lasts. */
@@ -82,8 +82,10 @@ export async function listWorkspaceUsers(
       name: users.name,
       role: users.role,
       passwordHash: users.passwordHash,
+      avatarAt: userAvatars.updatedAt,
     })
     .from(users)
+    .leftJoin(userAvatars, eq(userAvatars.userId, users.id))
     .where(eq(users.workspaceId, workspaceId))
     .orderBy(users.createdAt, users.id);
   if (rows.length === 0) return [];
@@ -96,8 +98,9 @@ export async function listWorkspaceUsers(
         rows.map((u) => u.id),
       ),
     );
-  return rows.map((u) => ({
+  return rows.map(({ avatarAt, ...u }) => ({
     ...u,
+    avatarVersion: avatarAt ? String(avatarAt.getTime()) : null,
     groupIds: memberships
       .filter((m) => m.userId === u.id)
       .map((m) => m.groupId),
@@ -130,8 +133,9 @@ export function toPublicUser({
   name,
   role,
   groupIds,
+  avatarVersion,
 }: PublicUser): PublicUser {
-  return { id, name, role, groupIds };
+  return { id, name, role, groupIds, avatarVersion };
 }
 
 /** Viewers can only look; admins and contributors can add and change records. */

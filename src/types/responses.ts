@@ -40,10 +40,15 @@ export type PublicUser = {
   name: string;
   role: Role;
   groupIds: string[];
+  /**
+   * Changes whenever their avatar does; `null` without one (then their
+   * initials stand in). The avatar is at `GET /users/:id/avatar?v=<this>`.
+   */
+  avatarVersion: string | null;
 };
 
 /** What every logged-in user may know about the others. */
-export type Member = Pick<PublicUser, "id" | "name" | "role">;
+export type Member = Pick<PublicUser, "id" | "name" | "role" | "avatarVersion">;
 
 /** The workspace the family logs in to (step 1 of logging in). */
 export type Workspace = {

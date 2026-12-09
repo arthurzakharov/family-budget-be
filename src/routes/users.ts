@@ -2,9 +2,10 @@ import { Hono } from "hono";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import { groups, userGroups, users } from "@/db/schema";
+import { groups, userAvatars, userGroups, users } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { recordId } from "@/lib/access";
+import { ICON_HEADERS, iconSchema, iconType } from "@/lib/icons";
 import * as Schemas from "@/lib/schemas";
 import {
   deleteWorkspaceUser,
@@ -41,7 +42,11 @@ const setPasswordSchema = z.object({ password: Schemas.password });
 
 const NOT_FOUND = "errors.userNotFound";
 
-/** Users and their roles and groups; everything but `/members` is admin-only. */
+/**
+ * Users and their roles and groups; everything but `/members` and avatars is
+ * admin-only. Everyone sees the avatars; a user changes their own, the admin
+ * anyone's.
+ */
 export function createUserRoutes(db: Db) {
   /** Throws unless every group exists in the workspace (and there is one at all). */
   async function assertGroupsExist(workspaceId: string, groupIds: string[]) {
@@ -66,7 +71,20 @@ export function createUserRoutes(db: Db) {
     return user;
   }
 
+  /** The workspace's user with this path id whose avatar `actor` may change, or 404 / 403. */
+  async function avatarOwner(
+    actor: { workspaceId: string; id: string; role: string },
+    id: string,
+  ) {
+    const user = await userOf(actor.workspaceId, id);
+    if (actor.role !== "admin" && user.id !== actor.id) {
+      throw new ApiError(403, "errors.forbidden");
+    }
+    return user;
+  }
+
   const admin = requireUser(db, { admin: true });
+  const reader = requireUser(db);
 
   return (
     new Hono<AppEnv>()
@@ -74,7 +92,12 @@ export function createUserRoutes(db: Db) {
       .get("/members", requireUser(db), async (c) =>
         c.json<Member[]>(
           (await listWorkspaceUsers(db, c.var.user.workspaceId)).map(
-            ({ id, name, role }) => ({ id, name, role }),
+            ({ id, name, role, avatarVersion }) => ({
+              id,
+              name,
+              role,
+              avatarVersion,
+            }),
           ),
         ),
       )
@@ -113,7 +136,10 @@ export function createUserRoutes(db: Db) {
           );
           return created!;
         });
-        return c.json<PublicUser>({ ...user, groupIds: body.groupIds }, 201);
+        return c.json<PublicUser>(
+          { ...user, groupIds: body.groupIds, avatarVersion: null },
+          201,
+        );
       })
       // Changes the role and groups of a user other than the admin.
       .put(
@@ -155,6 +181,56 @@ export function createUserRoutes(db: Db) {
         const user = await userOf(workspaceId, c.req.param("id"));
         await deleteWorkspaceUser(db, workspaceId, user.id);
         return c.body(null, 204);
+      })
+      .get("/users/:id/avatar", reader, async (c) => {
+        const user = await userOf(c.var.user.workspaceId, c.req.param("id"));
+        const [avatar] = await db
+          .select({
+            contentType: userAvatars.contentType,
+            data: userAvatars.data,
+          })
+          .from(userAvatars)
+          .where(eq(userAvatars.userId, user.id));
+        if (!avatar) throw new ApiError(404, "errors.avatarNotFound");
+        return c.body(Buffer.from(avatar.data, "base64"), 200, {
+          ...ICON_HEADERS,
+          "Content-Type": avatar.contentType,
+        });
+      })
+      .put(
+        "/users/:id/avatar",
+        reader,
+        validate("form", iconSchema),
+        async (c) => {
+          const user = await avatarOwner(c.var.user, c.req.param("id"));
+          const bytes = new Uint8Array(
+            await c.req.valid("form").file.arrayBuffer(),
+          );
+          const contentType = iconType(bytes);
+          if (!contentType) throw new ApiError(400, "errors.iconFile");
+          const avatar = {
+            contentType,
+            data: Buffer.from(bytes).toString("base64"),
+            updatedAt: new Date(),
+          };
+          await db
+            .insert(userAvatars)
+            .values({ userId: user.id, ...avatar })
+            .onConflictDoUpdate({ target: userAvatars.userId, set: avatar });
+          return c.json<PublicUser>(
+            toPublicUser({
+              ...user,
+              avatarVersion: String(avatar.updatedAt.getTime()),
+            }),
+          );
+        },
+      )
+      .delete("/users/:id/avatar", reader, async (c) => {
+        const user = await avatarOwner(c.var.user, c.req.param("id"));
+        await db.delete(userAvatars).where(eq(userAvatars.userId, user.id));
+        return c.json<PublicUser>(
+          toPublicUser({ ...user, avatarVersion: null }),
+        );
       })
       .put(
         "/users/:id/password",

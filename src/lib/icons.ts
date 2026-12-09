@@ -1,8 +1,9 @@
 /**
- * Account icons: small images (logos, avatars) shown before account names.
- * The type is told by the file's bytes, never by its name or the type the
- * browser claims.
+ * Small images: account icons (logos) shown before account names, and user
+ * avatars. The type is told by the file's bytes, never by its name or the
+ * type the browser claims.
  */
+import { z } from "zod";
 
 /** The most an icon may weigh: plenty for a logo or an avatar. */
 export const MAX_ICON_BYTES = 256 * 1024;
@@ -16,6 +17,26 @@ export const ICON_TYPES = [
   "image/svg+xml",
 ] as const;
 export type IconType = (typeof ICON_TYPES)[number];
+
+/** An uploaded image file, at most `MAX_ICON_BYTES`; its type is checked by its bytes (see `iconType`). */
+export const iconSchema = z.object({
+  file: z
+    .instanceof(File, { error: "errors.iconFile" })
+    .refine((f) => f.size > 0 && f.size <= MAX_ICON_BYTES, {
+      error: "errors.iconFile",
+    }),
+});
+
+/**
+ * Images are fetched by URLs that change with them, so they are kept for good.
+ * An SVG opened on its own runs nothing: the sandbox forbids scripts.
+ */
+export const ICON_HEADERS = {
+  "Cache-Control": "private, max-age=31536000, immutable",
+  "Content-Security-Policy":
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox",
+  "X-Content-Type-Options": "nosniff",
+};
 
 const ascii = (bytes: Uint8Array, from: number, to: number) =>
   String.fromCharCode(...bytes.subarray(from, to));

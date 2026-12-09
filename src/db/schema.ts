@@ -125,6 +125,20 @@ export const users = pgTable(
   (table) => [index("users_workspace_id_idx").on(table.workspaceId)],
 );
 
+/**
+ * A user's avatar, shown instead of their initials; at most one per user.
+ * Stored base64-encoded, as account icons are (see `lib/icons.ts`).
+ */
+export const userAvatars = pgTable("user_avatars", {
+  userId: uuid()
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  /** One of `ICON_TYPES`, e.g. `image/png`. */
+  contentType: varchar({ length: 32 }).notNull(),
+  data: text().notNull(),
+  updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+});
+
 /** Who money belongs to, e.g. "Family" or "Father"; names are unique per workspace. */
 export const groups = pgTable(
   "groups",

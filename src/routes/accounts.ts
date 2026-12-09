@@ -13,7 +13,7 @@ import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
 import { accountBalances, usedAccounts, usedPurposes } from "@/lib/accounts";
 import { recordCurrency } from "@/lib/currencies";
-import { iconType, MAX_ICON_BYTES } from "@/lib/icons";
+import { ICON_HEADERS, iconSchema, iconType } from "@/lib/icons";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
@@ -55,26 +55,6 @@ const newAccountSchema = accountSchema.extend({
   kind: z.enum(moneySource.enumValues, { error: "errors.accountKind" }),
   currency: Schemas.currency,
 });
-
-/** An image file, at most `MAX_ICON_BYTES`; its type is checked by its bytes. */
-const iconSchema = z.object({
-  file: z
-    .instanceof(File, { error: "errors.iconFile" })
-    .refine((f) => f.size > 0 && f.size <= MAX_ICON_BYTES, {
-      error: "errors.iconFile",
-    }),
-});
-
-/**
- * Icons are fetched by URLs that change with them, so they are kept for good.
- * An SVG opened on its own runs nothing: the sandbox forbids scripts.
- */
-const ICON_HEADERS = {
-  "Cache-Control": "private, max-age=31536000, immutable",
-  "Content-Security-Policy":
-    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox",
-  "X-Content-Type-Options": "nosniff",
-};
 
 /** A side's purpose; `null` without its account (outside the books). */
 const sidePurpose = purpose.nullish().transform((value) => value ?? null);

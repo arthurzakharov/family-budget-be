@@ -141,7 +141,7 @@ export function createAuthRoutes(db: Db, cookie: CookieOptions) {
         writeSessionCookie(c, session.token, cookie);
         return c.json<AuthStatus>({
           stage: "user",
-          user: toPublicUser({ ...admin, groupIds: [] }),
+          user: toPublicUser({ ...admin, groupIds: [], avatarVersion: null }),
         });
       })
       // Step 1: unlock the workspace.

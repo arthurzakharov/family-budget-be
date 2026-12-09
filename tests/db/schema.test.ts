@@ -52,6 +52,7 @@ describe("schema", () => {
       "transfers.toAccountId -> accounts.id (restrict)",
       "transfers.userId -> users.id (set null)",
       "transfers.workspaceId -> workspaces.id (cascade)",
+      "user_avatars.userId -> users.id (cascade)",
       "user_groups.groupId -> groups.id (cascade)",
       "user_groups.userId -> users.id (cascade)",
       "users.workspaceId -> workspaces.id (cascade)",
