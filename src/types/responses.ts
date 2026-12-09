@@ -416,6 +416,20 @@ export type ImportMatch = {
   pending: boolean;
 };
 
+/**
+ * A kind of record the admin can delete in bulk (`POST /records/delete`):
+ * money flow (entries and transfers of everyday money), the deposit's, ETFs'
+ * or crypto's.
+ */
+export type RecordKind = "moneyFlow" | "deposit" | "etf" | "crypto";
+
+/** How many records a bulk delete took away. */
+export type RecordsDeleted = {
+  entries: number;
+  transfers: number;
+  cryptoTransactions: number;
+};
+
 /** A statement row that may already be there (see `ImportPreview.suspects`). */
 export type ImportSuspect = {
   /** The row's fingerprint; send it in `keep` to import the row anyway. */
