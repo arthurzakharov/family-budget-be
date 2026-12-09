@@ -45,6 +45,12 @@ export type StatementRow = {
    * with it.
    */
   counterpartIban: string | null;
+  /**
+   * The day the account's balance moved, as the bank counts it, `YYYY-MM-DD`;
+   * `null`: not yet (a pending row the bank leaves out of the balance until it
+   * is booked).
+   */
+  balanceDate: string | null;
   /** When the payment started and was completed, `YYYY-MM-DD HH:MM:SS`; `null` when the row does not say. */
   startedAt: string | null;
   completedAt: string | null;
@@ -99,6 +105,9 @@ function toCents(text: string | undefined): number | null {
     : null;
 }
 
+/** A Revolut top-up someone else sent by bank transfer, not one from the household's own accounts. */
+const PAID_BY_OTHERS = /^Payment from /i;
+
 const isCurrency = (code: string): code is CurrencyCode =>
   (CURRENCIES as readonly string[]).includes(code);
 
@@ -107,8 +116,11 @@ const isCurrency = (code: string): code is CurrencyCode =>
  * (a pending one has no completion date yet); declined or reverted ones do
  * not. The fee is taken off the amount, and the sign gives the direction. The
  * description (the shop, the sender...) becomes the entry's place. Top-ups
- * bring in money from the household's other accounts, so they are transfers;
- * Revolut X transfers move money to or from the account's crypto.
+ * bring in money from the household's other accounts, so they are transfers,
+ * but a payment someone else sent ("Payment from ...", e.g. child benefit)
+ * is income; Revolut X transfers move money to or from the account's crypto.
+ * Revolut takes the money when a payment starts, so its balance moves on the
+ * day it started, pending or not.
  */
 const revolut: Format = {
   id: "revolut",
@@ -136,17 +148,19 @@ const revolut: Format = {
     if (!isCurrency(currency)) return null;
     const net = amount - fee;
     if (net === 0) return null;
+    const place = (row.Description ?? "").trim().slice(0, 100);
     return {
       date,
       kind: net < 0 ? "expense" : "income",
       amountCents: Math.abs(net),
       currency,
-      place: (row.Description ?? "").trim().slice(0, 100),
+      place,
       details: "",
-      transfer: row.Type === "Topup",
+      transfer: row.Type === "Topup" && !PAID_BY_OTHERS.test(place),
       crypto: row.Type === "REVX_TRANSFER",
       pending,
       counterpartIban: null,
+      balanceDate: (row["Started Date"] || date).slice(0, 10),
       startedAt: toMoment(row["Started Date"]),
       completedAt: toMoment(row["Completed Date"]),
     };
@@ -177,8 +191,9 @@ const SENT_AT = /DATUM (\d{2})\.(\d{2})\.(\d{4}), (\d{2})\.(\d{2}) UHR/;
  * vorgemerkt", which may still change: pending) count. The payee becomes the entry's place, or the booking
  * text when there is none (fees, cash deposits). A transfer's purpose says
  * when it was sent: that moment and its day are the entry's; other rows take
- * their booking day. Rows to or from one of the household's accounts are
- * told by their IBAN.
+ * their booking day. The balance moves on the booking day; noted rows are
+ * not in it yet. Rows to or from one of the household's accounts are told by
+ * their IBAN.
  */
 const sparkasse: Format = {
   id: "sparkasse",
@@ -201,10 +216,9 @@ const sparkasse: Format = {
     const currency = (row.Waehrung ?? "").trim().toUpperCase();
     if (amount === null || amount === 0 || !isCurrency(currency)) return null;
     const sent = SENT_AT.exec(row.Verwendungszweck ?? "");
-    const date = sent
-      ? `${sent[3]}-${sent[2]}-${sent[1]}`
-      : germanDay(row.Buchungstag);
-    if (!date) return null;
+    const booked = germanDay(row.Buchungstag);
+    const date = sent ? `${sent[3]}-${sent[2]}-${sent[1]}` : booked;
+    if (!date || !booked) return null;
     const place =
       (row["Beguenstigter/Zahlungspflichtiger"] ?? "").trim() ||
       (row.Buchungstext ?? "").trim();
@@ -222,6 +236,7 @@ const sparkasse: Format = {
       crypto: false,
       pending,
       counterpartIban: toIban(row["Kontonummer/IBAN"]),
+      balanceDate: pending ? null : booked,
       startedAt: sent ? `${date} ${sent[4]}:${sent[5]}:00` : null,
       completedAt: null,
     };

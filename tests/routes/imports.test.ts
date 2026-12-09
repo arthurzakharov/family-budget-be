@@ -922,9 +922,9 @@ describe("duplicates", () => {
       "Waehrung",
       "Info",
     ];
-    const OWN = "DE13850503001229568669";
-    const REVOLUT = "DE08100101782900404890";
-    const TRADE_REPUBLIC = "DE17100123452416091811";
+    const OWN = "DE30100000001111111111";
+    const REVOLUT = "DE80100000002222222222";
+    const TRADE_REPUBLIC = "DE33100000003333333333";
     const line = (fields: string[]) => fields.map((f) => `"${f}"`).join(";");
     const sparkasse = (...rows: string[][]) =>
       new File(
@@ -944,7 +944,7 @@ describe("duplicates", () => {
         "05.12.26",
         "ECHTZEIT-UEBERWEISUNG",
         "OBA1 DATUM 05.12.2026, 19.02 UHR ",
-        "Artur Zakharov",
+        "Max Mustermann",
         REVOLUT,
         "REVODEB2XXX",
         "-100,00",
@@ -956,8 +956,8 @@ describe("duplicates", () => {
         "01.12.26",
         "01.12.26",
         "ECHTZEIT-UEBERWEISUNG",
-        "top-up 1108 DATUM 01.12.2026, 14.14 UHR ",
-        "Artur Zakharov",
+        "top-up 0001 DATUM 01.12.2026, 14.14 UHR ",
+        "Max Mustermann",
         TRADE_REPUBLIC,
         "TRBKDEBBXXX",
         "-200,00",
@@ -969,10 +969,10 @@ describe("duplicates", () => {
         "01.12.26",
         "01.12.26",
         "ONLINE-UEBERWEISUNG",
-        "Am Weißiger Bach 147, TG + Küche ",
-        "Florian und Sabrina Semler",
-        "DE85613700240047700000",
-        "DEUTDEDB613",
+        "Musterstraße 1, TG + Küche ",
+        "Hans und Erika Beispiel",
+        "DE65400000007777777777",
+        "TESTDEFFXXX",
         "-105,00",
         "EUR",
         "Umsatz gebucht",
@@ -984,8 +984,8 @@ describe("duplicates", () => {
         "LOHN  GEHALT",
         "Lohn - Gehalt Abrechnung 11/2026 ",
         "Employer GmbH",
-        "DE55251523750045286929",
-        "NOLADE21WAL",
+        "DE77200000005555555555",
+        "TESTDEFFXXX",
         "4654,88",
         "EUR",
         "Umsatz gebucht",
@@ -995,10 +995,10 @@ describe("duplicates", () => {
         "07.12.26",
         "09.12.26",
         "FOLGELASTSCHRIFT",
-        "Re.Nr. 2026120125 ",
+        "Re.Nr. 1001 ",
         "Kita",
-        "DE52850503000221180702",
-        "OSDDDE81XXX",
+        "DE71300000006666666666",
+        "TESTDEFFXXX",
         "-22,50",
         "EUR",
         "Umsatz vorgemerkt",
@@ -1084,7 +1084,7 @@ describe("duplicates", () => {
           .map((e) => [e.date, e.kind, e.amountCents, placeName(e.placeId)]),
       ).toEqual([
         ["2026-11-26", "income", 465488, "Employer GmbH"],
-        ["2026-12-01", "expense", 10500, "Florian und Sabrina Semler"],
+        ["2026-12-01", "expense", 10500, "Hans und Erika Beispiel"],
         ["2026-12-07", "expense", 2250, "Kita"],
       ]);
     });
@@ -1127,8 +1127,8 @@ describe("duplicates", () => {
           kind: "expense",
           amountCents: 20000,
           currency: "EUR",
-          place: "Artur Zakharov",
-          details: "top-up 1108 DATUM 01.12.2026, 14.14 UHR",
+          place: "Max Mustermann",
+          details: "top-up 0001 DATUM 01.12.2026, 14.14 UHR",
           accountId: tr.id,
           purposes: ["deposit", "etf"],
         },
@@ -1298,5 +1298,172 @@ describe("duplicates", () => {
       expect(res.status).toBe(400);
       expect(await codeOf(res)).toBe("errors.importCurrency");
     });
+  });
+});
+
+describe("balances follow the bank", () => {
+  const COLUMNS = [
+    "Auftragskonto",
+    "Buchungstag",
+    "Verwendungszweck",
+    "Beguenstigter/Zahlungspflichtiger",
+    "Kontonummer/IBAN",
+    "Buchungstext",
+    "Betrag",
+    "Waehrung",
+    "Info",
+  ];
+  const OWN = "DE30100000001111111111";
+  const REVOLUT = "DE80100000002222222222";
+  const BROKER = "DE33100000003333333333";
+  // Where the broker collects savings plans from: not its customer's IBAN.
+  const BROKER_DEBIT = "DE83100000004444444444";
+  const sparkasse = (...rows: string[][]) =>
+    new File(
+      [
+        [COLUMNS, ...rows]
+          .map((r) => r.map((f) => `"${f}"`).join(";"))
+          .join("\r\n"),
+      ],
+      "umsaetze.csv",
+    );
+  const row = (
+    booked: string,
+    purpose: string,
+    iban: string,
+    amount: string,
+    info = "Umsatz gebucht",
+  ) => [
+    OWN,
+    booked,
+    purpose,
+    "Payee",
+    iban,
+    "UEBERWEISUNG",
+    amount,
+    "EUR",
+    info,
+  ];
+
+  test("records move a balance on the bank's day; matched records learn it", async () => {
+    const ws = await setupWorkspace(db);
+    const add = (body: object) =>
+      ws.admin.json<Account>("POST", "/expenses/accounts", body, 201);
+    const opening = { openingDate: "2026-10-30", kind: "bank" };
+    const bank = await add({
+      ...opening,
+      name: "Sparkasse",
+      iban: OWN,
+      openingBalanceCents: 100_000,
+    });
+    const revolut = await add({
+      ...opening,
+      name: "Revolut",
+      iban: REVOLUT,
+      openingBalanceCents: 10_000,
+    });
+    const broker = await add({
+      name: "Broker",
+      kind: "bank",
+      iban: BROKER,
+      debitIban: BROKER_DEBIT,
+      purposes: ["current", "deposit", "etf"],
+    });
+    // Added by hand before the statement: from outside the books.
+    const byHand = await ws.contributor.json<Transfer>(
+      "POST",
+      "/expenses/transfers",
+      {
+        groupId: ws.g1.id,
+        date: "2026-11-20",
+        fromAccountId: null,
+        toAccountId: broker.id,
+        toPurpose: "deposit",
+        amountCents: 20_000,
+      },
+      201,
+    );
+    const rows = [
+      // Sent on the opening day, booked after it: it was not in the opening balance yet.
+      row("02.11.26", "OBA1 DATUM 30.10.2026, 21.23 UHR", REVOLUT, "-100,00"),
+      row("07.11.26", "OBA2 DATUM 05.11.2026, 19.02 UHR", REVOLUT, "-50,00"),
+      // The broker's savings plan, collected from its debit IBAN.
+      row("12.11.26", "Savings plan", BROKER_DEBIT, "-100,00"),
+      // The one added by hand.
+      row("20.11.26", "top-up DATUM 20.11.2026, 14.14 UHR", BROKER, "-200,00"),
+      // Only noted: not in the balance yet.
+      row(
+        "21.11.26",
+        "Phone",
+        "DE59500000008888888888",
+        "-44,95",
+        "Umsatz vorgemerkt",
+      ),
+    ];
+    const preview = await ws.contributor.json<ImportPreview>(
+      "POST",
+      "/expenses/imports/preview",
+      form({ file: sparkasse(...rows), accountId: bank.id }),
+    );
+    expect(preview.transfers).toBe(4);
+    expect(preview.suspects.map((s) => s.date)).toEqual(["2026-11-20"]);
+    const plan = preview.choices.find((c) => c.date === "2026-11-12")!;
+    expect(plan.accountId).toBe(broker.id);
+
+    expect(
+      await ws.contributor.json<ImportResult>(
+        "POST",
+        "/expenses/imports",
+        form({
+          file: sparkasse(...rows),
+          accountId: bank.id,
+          groupId: ws.g1.id,
+          purposes: JSON.stringify({ [plan.key]: "etf" }),
+        }),
+        201,
+      ),
+    ).toMatchObject({ added: 1, transfers: 3, updated: 0, duplicates: 1 });
+
+    // Revolut takes a card payment when it starts (here before the opening
+    // day); a top-up matches the transfer above; money someone else sends is income.
+    const revolutRows = [
+      "Card Payment,Current,2026-10-30 19:30:38,2026-11-01 01:43:29,Kaufland,-45.07,0.00,EUR,COMPLETED,91.23",
+      "Topup,Current,2026-11-05 19:02:10,2026-11-05 19:02:30,Open banking top-up,50.00,0.00,EUR,COMPLETED,141.23",
+      "Topup,Current,2026-11-11 03:05:56,2026-11-11 03:05:57,Payment from ACME GMBH,259.00,0.00,EUR,COMPLETED,400.23",
+    ];
+    expect(
+      await ws.contributor.json<ImportResult>(
+        "POST",
+        "/expenses/imports",
+        form({
+          file: statement(...revolutRows),
+          accountId: revolut.id,
+          transferAccountId: bank.id,
+          groupId: ws.g1.id,
+        }),
+        201,
+      ),
+    ).toMatchObject({ added: 2, transfers: 0, duplicates: 1 });
+
+    const balances = Object.fromEntries(
+      (await ws.viewer.json<Account[]>("GET", "/expenses/accounts")).map(
+        (a) => [a.name, a.balanceCents],
+      ),
+    );
+    // 1000 − 100 − 50 − 100 − 200; the noted 44.95 not yet.
+    expect(balances.Sparkasse).toBe(55_000);
+    // 100 − 45.07 (before the opening day) + 50 + 259: the 30 October transfer was in the opening balance.
+    expect(balances.Revolut).toBe(10_000 + 5_000 + 25_900);
+    const moved = await ws.contributor.json<Transfer[]>(
+      "GET",
+      "/expenses/transfers",
+    );
+    // The transfer added by hand now says where the money came from.
+    expect(moved.find((t) => t.id === byHand.id)).toMatchObject({
+      fromAccountId: bank.id,
+      fromPurpose: "current",
+      toPurpose: "deposit",
+    });
+    expect(moved.find((t) => t.date === "2026-11-12")!.toPurpose).toBe("etf");
   });
 });

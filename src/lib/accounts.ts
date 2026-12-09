@@ -84,23 +84,32 @@ export async function usedPurposes(
 /**
  * What each of the workspace's accounts holds at the end of `day` (today by
  * default), in cents of its currency: its opening balance, plus the income,
- * less the expenses, plus the transfers in, less the transfers out that are
- * dated after its opening day and not after `day`. Only everyday (`current`)
- * money counts: the deposit or ETF savings an account also holds do not. Every record counts,
- * whichever group it is of.
+ * less the expenses, plus the transfers in, less the transfers out that moved
+ * its balance after its opening day and not after `day`. A record moves it on
+ * the day its bank says (`balanceDate`, e.g. when a card payment started or a
+ * transfer was booked), else on its date; a pending one without that day has
+ * not moved it yet. Only everyday (`current`) money counts: the deposit or ETF
+ * savings an account also holds do not. Every record counts, whichever group
+ * it is of.
  */
 export async function accountBalances(
   db: Db,
   workspaceId: string,
   day: string = today(),
 ): Promise<Map<string, number>> {
-  // Records that move the balance: after the opening day, up to `day`.
-  const counts = (date: PgColumn): SQL =>
-    and(
+  // Records that moved the balance: after the opening day, up to `day`.
+  const counts = (
+    date: PgColumn,
+    balanceDate: PgColumn,
+    pending: PgColumn,
+  ): SQL => {
+    const moved = sql`coalesce(${balanceDate}, case when not ${pending} then ${date} end)`;
+    return and(
       eq(accounts.workspaceId, workspaceId),
-      sql`(${accounts.openingDate} is null or ${date} > ${accounts.openingDate})`,
-      sql`${date} <= ${day}`,
+      sql`(${accounts.openingDate} is null or ${moved} > ${accounts.openingDate})`,
+      sql`${moved} <= ${day}`,
     )!;
+  };
   const total = (cents: SQL) => sql<string>`coalesce(sum(${cents}), 0)`;
   const [opening, entries, outgoing, incoming] = await Promise.all([
     db
@@ -116,7 +125,13 @@ export async function accountBalances(
       })
       .from(expenseEntries)
       .innerJoin(accounts, eq(accounts.id, expenseEntries.accountId))
-      .where(counts(expenseEntries.date))
+      .where(
+        counts(
+          expenseEntries.date,
+          expenseEntries.balanceDate,
+          expenseEntries.pending,
+        ),
+      )
       .groupBy(expenseEntries.accountId),
     db
       .select({
@@ -125,7 +140,12 @@ export async function accountBalances(
       })
       .from(transfers)
       .innerJoin(accounts, eq(accounts.id, transfers.fromAccountId))
-      .where(and(counts(transfers.date), eq(transfers.fromPurpose, "current")))
+      .where(
+        and(
+          counts(transfers.date, transfers.fromBalanceDate, transfers.pending),
+          eq(transfers.fromPurpose, "current"),
+        ),
+      )
       .groupBy(transfers.fromAccountId),
     db
       .select({
@@ -134,7 +154,12 @@ export async function accountBalances(
       })
       .from(transfers)
       .innerJoin(accounts, eq(accounts.id, transfers.toAccountId))
-      .where(and(counts(transfers.date), eq(transfers.toPurpose, "current")))
+      .where(
+        and(
+          counts(transfers.date, transfers.toBalanceDate, transfers.pending),
+          eq(transfers.toPurpose, "current"),
+        ),
+      )
       .groupBy(transfers.toAccountId),
   ]);
   const balances = new Map(opening.map((a) => [a.id, a.cents]));

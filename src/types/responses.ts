@@ -462,6 +462,12 @@ export type Account = {
   currency: CurrencyCode;
   /** Its IBAN (no spaces, upper case); `null` when not given. Statement rows to or from it become transfers. */
   iban: string | null;
+  /**
+   * Another IBAN statement rows reach it through, e.g. the one a broker
+   * collects savings plans from by direct debit; same form, `null` when not
+   * given. Rows to or from it become transfers too.
+   */
+  debitIban: string | null;
   /** What it is used for, at least one, in this order: current, deposit, etf. Cash is only `current`. */
   purposes: AccountPurpose[];
   /** What it held at the end of `openingDate` (e.g. read from the banking app), in cents; may be negative. */
@@ -470,8 +476,9 @@ export type Account = {
   openingDate: string | null;
   /**
    * What it holds today as everyday (`current`) money: the opening balance
-   * plus the income, expenses and transfers dated after the opening day, of every group (an account's
-   * money is the same whoever looks).
+   * plus the income, expenses and transfers that moved it after the opening
+   * day (on the day its bank says, see `accountBalances`), of every group (an
+   * account's money is the same whoever looks).
    */
   balanceCents: number;
   /**

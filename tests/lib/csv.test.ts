@@ -34,7 +34,9 @@ describe("csvDelimiter", () => {
 
 describe("decodeText", () => {
   test("UTF-8, or Windows-1252 when the bytes are not UTF-8", () => {
-    expect(decodeText(new TextEncoder().encode("Weißiger"))).toBe("Weißiger");
+    expect(decodeText(new TextEncoder().encode("Großstraße"))).toBe(
+      "Großstraße",
+    );
     expect(
       decodeText(new Uint8Array([0x57, 0x65, 0x69, 0xdf, 0x69, 0x80])),
     ).toBe("Weißi€");

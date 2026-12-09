@@ -301,6 +301,12 @@ export const accounts = pgTable(
     /** In its electronic form (no spaces, upper case); `null` when not given. */
     iban: varchar({ length: 34 }),
     /**
+     * Another IBAN statement rows reach the account through, when it differs
+     * from `iban`: e.g. the one a broker collects savings plans from by direct
+     * debit. Same form; `null` when not given.
+     */
+    debitIban: varchar({ length: 34 }),
+    /**
      * What the account held at the end of `openingDate` (e.g. read from the
      * banking app), in cents of `currency`; may be negative. Its balance is
      * this plus the records dated after that day. 0 by default.
@@ -482,6 +488,13 @@ export const expenseEntries = pgTable(
      * the bank): a later statement's completed row fills it in.
      */
     pending: boolean().notNull().default(false),
+    /**
+     * The day the account's balance moved, as its statement says, when that
+     * is not `date`: Revolut takes a card payment when it starts, Sparkasse
+     * books a transfer days after it was sent. `null`: `date`; for a pending
+     * entry, not moved yet (see `accountBalances`).
+     */
+    balanceDate: date({ mode: "string" }),
   },
   (table) => [
     check(
@@ -529,6 +542,9 @@ export const transfers = pgTable(
     importKey: varchar({ length: 64 }),
     /** Imported from a row that was not completed yet (see `expenseEntries.pending`). */
     pending: boolean().notNull().default(false),
+    /** The day each side's balance moved (see `expenseEntries.balanceDate`). */
+    fromBalanceDate: date({ mode: "string" }),
+    toBalanceDate: date({ mode: "string" }),
   },
   (table) => [
     check("transfers_amount_cents_positive", sql`${table.amountCents} > 0`),

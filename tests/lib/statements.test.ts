@@ -38,6 +38,7 @@ describe("readStatement", () => {
         crypto: false,
         pending: false,
         counterpartIban: null,
+        balanceDate: "2026-11-01",
         startedAt: "2026-11-01 10:00:00",
         completedAt: "2026-11-02 09:00:00",
       },
@@ -53,6 +54,7 @@ describe("readStatement", () => {
         crypto: false,
         pending: false,
         counterpartIban: null,
+        balanceDate: "2026-11-03",
         startedAt: "2026-11-03 10:00:00",
         completedAt: "2026-11-03 10:00:01",
       },
@@ -69,6 +71,7 @@ describe("readStatement", () => {
         pending: false,
         counterpartIban: null,
         // Seconds default to 0; no completion time.
+        balanceDate: "2026-11-04",
         startedAt: "2026-11-04 10:00:00",
         completedAt: null,
       },
@@ -85,6 +88,7 @@ describe("readStatement", () => {
         crypto: false,
         pending: true,
         counterpartIban: null,
+        balanceDate: "2026-11-04",
         startedAt: "2026-11-04 10:00:00",
         completedAt: null,
       },
@@ -100,6 +104,7 @@ describe("readStatement", () => {
         crypto: false,
         pending: false,
         counterpartIban: null,
+        balanceDate: "2026-11-05",
         startedAt: "2026-11-05 10:00:00",
         completedAt: null,
       },
@@ -115,6 +120,32 @@ describe("readStatement", () => {
 
     expect(twice.rows[0]!.key).toBe(once.rows[0]!.key);
     expect(twice.rows[1]!.key).not.toBe(twice.rows[0]!.key);
+  });
+
+  test("Revolut: money someone else sent is income, top-ups from own accounts are transfers", () => {
+    const rows = readStatement(
+      revolut(
+        "Topup,Current,2026-11-11 03:05:56,2026-11-11 03:05:57,Payment from ACME GMBH,259.00,0.00,EUR,COMPLETED,300",
+        "Topup,Current,2026-11-05 17:16:18,2026-11-05 17:16:34,Open banking top-up,100.00,0.00,EUR,COMPLETED,400",
+      ),
+    ).rows;
+    expect(rows.map((r) => [r.kind, r.transfer])).toEqual([
+      ["income", false],
+      ["income", true],
+    ]);
+  });
+
+  test("Revolut: the balance moves when a payment starts", () => {
+    // Paid on 30 October, completed on 1 November: Revolut took the money on the 30th.
+    const [row] = readStatement(
+      revolut(
+        "Card Payment,Current,2026-10-30 19:30:38,2026-11-01 01:43:29,Kaufland,-45.07,0.00,EUR,COMPLETED,91.23",
+      ),
+    ).rows;
+    expect(row).toMatchObject({
+      date: "2026-11-01",
+      balanceDate: "2026-10-30",
+    });
   });
 
   test("Revolut X transfers are crypto rows", () => {
@@ -146,19 +177,19 @@ describe("readStatement", () => {
       "Info",
     ];
     const row = (...fields: string[]) => fields.map((f) => `"${f}"`).join(";");
-    const own = "DE13850503001229568669";
+    const own = "DE30100000001111111111";
     const statement = readStatement(
       [
         row(...columns),
-        // Sent on a Saturday, booked on Monday: the day it was sent counts.
+        // Sent on a Saturday, booked on Monday: the day it was sent is its day, the balance moves when booked.
         row(
           own,
           "07.12.26",
           "05.12.26",
           "ECHTZEIT-UEBERWEISUNG",
           "OBA DATUM 05.12.2026, 19.02 UHR ",
-          "Artur  Zakharov",
-          "DE08 1001 0178 2900 4048 90",
+          "Max  Mustermann",
+          "DE80 1000 0000 2222 2222 22",
           "REVODEB2XXX",
           "-1.100,00",
           "EUR",
@@ -171,8 +202,8 @@ describe("readStatement", () => {
           "LOHN  GEHALT",
           "Lohn 11/2026 ",
           "Employer GmbH",
-          "DE55251523750045286929",
-          "NOLADE21WAL",
+          "DE77200000005555555555",
+          "TESTDEFFXXX",
           "4654,88",
           "EUR",
           "Umsatz gebucht",
@@ -186,7 +217,7 @@ describe("readStatement", () => {
           "Entgeltabrechnung ",
           "",
           "",
-          "85050300",
+          "10000000",
           "-3,9",
           "EUR",
           "Umsatz gebucht",
@@ -198,8 +229,8 @@ describe("readStatement", () => {
           "FOLGELASTSCHRIFT",
           "Re.Nr. 1 ",
           "Kita",
-          "DE52850503000221180702",
-          "OSDDDE81XXX",
+          "DE71300000006666666666",
+          "TESTDEFFXXX",
           "-22,50",
           "EUR",
           "Umsatz vorgemerkt",
@@ -242,12 +273,13 @@ describe("readStatement", () => {
         kind: "expense",
         amountCents: 110000,
         currency: "EUR",
-        place: "Artur Zakharov",
+        place: "Max Mustermann",
         details: "OBA DATUM 05.12.2026, 19.02 UHR",
         transfer: false,
         crypto: false,
         pending: false,
-        counterpartIban: "DE08100101782900404890",
+        counterpartIban: "DE80100000002222222222",
+        balanceDate: "2026-12-07",
         startedAt: "2026-12-05 19:02:00",
         completedAt: null,
       },
@@ -262,7 +294,8 @@ describe("readStatement", () => {
         transfer: false,
         crypto: false,
         pending: false,
-        counterpartIban: "DE55251523750045286929",
+        counterpartIban: "DE77200000005555555555",
+        balanceDate: "2026-11-26",
         startedAt: null,
         completedAt: null,
       },
@@ -278,6 +311,7 @@ describe("readStatement", () => {
         crypto: false,
         pending: false,
         counterpartIban: null,
+        balanceDate: "2026-11-30",
         startedAt: null,
         completedAt: null,
       },
@@ -293,7 +327,8 @@ describe("readStatement", () => {
         transfer: false,
         crypto: false,
         pending: true,
-        counterpartIban: "DE52850503000221180702",
+        counterpartIban: "DE71300000006666666666",
+        balanceDate: null,
         startedAt: null,
         completedAt: null,
       },

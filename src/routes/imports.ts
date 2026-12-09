@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
 import {
@@ -105,6 +105,7 @@ type ImportAccount = {
   kind: MoneySource;
   currency: CurrencyCode;
   iban: string | null;
+  debitIban: string | null;
   purposes: AccountPurpose[];
 };
 
@@ -115,13 +116,24 @@ type ImportAccount = {
  */
 type RoutedRow = StatementRow & { other: ImportAccount | null };
 
-/** A transfer's end: an account and the purpose there. */
-type End = { id: string; purpose: AccountPurpose };
+/**
+ * A transfer's end: an account, the purpose there, the day its balance moved
+ * (see `transfers.fromBalanceDate`) and whether it is the import's account.
+ */
+type End = {
+  id: string;
+  purpose: AccountPurpose;
+  balanceDate: string | null;
+  own: boolean;
+};
 
 /**
  * A transfer row's two ends: money in comes from the other account; money
- * out goes to it. The import's account takes its everyday money; the other
- * account its only purpose, or `purpose` when it has several.
+ * out goes to it. The import's account takes its everyday money, and its
+ * balance moved when the statement says; the other account takes its only
+ * purpose, or `purpose` when it has several, and its balance moved on the
+ * row's day (the statement does not say), unless it is the account itself
+ * (its crypto).
  */
 function endsOf(
   row: StatementRow,
@@ -129,11 +141,18 @@ function endsOf(
   other: ImportAccount,
   purpose?: AccountPurpose,
 ): [End, End] {
-  const own: End = { id: account.id, purpose: "current" };
+  const own: End = {
+    id: account.id,
+    purpose: "current",
+    balanceDate: row.balanceDate,
+    own: true,
+  };
   const far: End = {
     id: other.id,
     purpose:
       purpose ?? (other.purposes.length === 1 ? other.purposes[0]! : "current"),
+    balanceDate: other.id === account.id ? row.balanceDate : row.date,
+    own: false,
   };
   return row.kind === "income" ? [far, own] : [own, far];
 }
@@ -196,6 +215,7 @@ export function createImportRoutes(db: Db) {
     kind: accounts.kind,
     currency: accounts.currency,
     iban: accounts.iban,
+    debitIban: accounts.debitIban,
     purposes: accounts.purposes,
   };
 
@@ -242,7 +262,7 @@ export function createImportRoutes(db: Db) {
 
   /**
    * The statement's rows as they would go into `account` (`null`: not picked
-   * yet). A row to or from the IBAN of another of the workspace's accounts
+   * yet). A row to or from the IBAN (or debit IBAN) of another of the workspace's accounts
    * becomes a transfer with it, which must be in the account's currency
    * (else 400 `errors.importCurrency`); the format's transfer rows (top-ups)
    * stay transfers, without their other account (see `withTopUps`). Crypto
@@ -267,10 +287,20 @@ export function createImportRoutes(db: Db) {
             .where(
               and(
                 eq(accounts.workspaceId, user.workspaceId),
-                inArray(accounts.iban, ibans),
+                or(
+                  inArray(accounts.iban, ibans),
+                  inArray(accounts.debitIban, ibans),
+                ),
               ),
             );
-    const byIban = new Map(named.map((a) => [a.iban, a]));
+    const byIban = new Map<string | null, ImportAccount>();
+    for (const a of named) {
+      if (a.debitIban) byIban.set(a.debitIban, a);
+    }
+    // An account's own IBAN wins over another's debit IBAN.
+    for (const a of named) {
+      if (a.iban) byIban.set(a.iban, a);
+    }
     if (
       account &&
       !account.purposes.includes("crypto") &&
@@ -486,26 +516,48 @@ export function createImportRoutes(db: Db) {
         );
         const rows = fresh.filter((r) => !dropped.has(r.key));
 
-        // A left-out row that completes a pending record fills it in instead:
-        // its day, times and fingerprint (so the row counts as imported).
+        // A left-out row is a record already there, and fills in what it
+        // knows. One that completes a pending record gives it its day, times,
+        // fingerprint (so the row counts as imported) and the day the
+        // balance moved. A transfer the other account's statement (or a hand)
+        // added learns the day this account's balance moved, and this side's
+        // account when it did not say (outside the books).
         const completed = new Set<string>();
+        const told = new Set<string>();
         for (const s of suspects.filter((s) => dropped.has(s.key))) {
-          const match = s.matches.find(
-            (m) => m.pending && !completed.has(m.id),
-          );
+          const match =
+            s.matches.find((m) => m.pending && !told.has(m.id)) ??
+            (s.transfer ? s.matches.find((m) => !told.has(m.id)) : undefined);
           if (!match) continue;
-          completed.add(match.id);
+          told.add(match.id);
+          if (match.pending) completed.add(match.id);
           const r = fresh.find((row) => row.key === s.key)!;
-          const filled = { date: r.date, importKey: r.key, pending: r.pending };
+          const filled = match.pending
+            ? { date: r.date, importKey: r.key, pending: r.pending }
+            : {};
           if (s.transfer) {
+            const [from, to] = endsOf(r, account, r.other!, picked.get(r.key));
             await db
               .update(transfers)
-              .set(filled)
+              .set({
+                ...filled,
+                ...(from.own
+                  ? { fromBalanceDate: from.balanceDate }
+                  : { toBalanceDate: to.balanceDate }),
+                ...(from.own && {
+                  fromAccountId: sql`coalesce(${transfers.fromAccountId}, ${from.id}::uuid)`,
+                  fromPurpose: sql`coalesce(${transfers.fromPurpose}, ${from.purpose}::account_purpose)`,
+                }),
+                ...(to.own && {
+                  toAccountId: sql`coalesce(${transfers.toAccountId}, ${to.id}::uuid)`,
+                  toPurpose: sql`coalesce(${transfers.toPurpose}, ${to.purpose}::account_purpose)`,
+                }),
+              })
               .where(eq(transfers.id, match.id));
-          } else {
+          } else if (match.pending) {
             await db
               .update(expenseEntries)
-              .set({ ...filled, ...rowMoments(r) })
+              .set({ ...filled, ...rowMoments(r), balanceDate: r.balanceDate })
               .where(eq(expenseEntries.id, match.id));
           }
         }
@@ -542,8 +594,10 @@ export function createImportRoutes(db: Db) {
                       date: r.date,
                       fromAccountId: from.id,
                       fromPurpose: from.purpose,
+                      fromBalanceDate: from.balanceDate,
                       toAccountId: to.id,
                       toPurpose: to.purpose,
+                      toBalanceDate: to.balanceDate,
                       amountCents: r.amountCents,
                       currency: account.currency,
                       importKey: r.key,
@@ -583,6 +637,7 @@ export function createImportRoutes(db: Db) {
                     placeId: placeIds.get(r.place.toLowerCase())!,
                     importKey: r.key,
                     pending: r.pending,
+                    balanceDate: r.balanceDate,
                     ...rowMoments(r),
                   })),
                 )

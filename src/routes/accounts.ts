@@ -41,12 +41,13 @@ const purposes = z
   );
 
 /**
- * Editing keeps the kind and currency: they never change. The IBAN, the
+ * Editing keeps the kind and currency: they never change. The IBANs, the
  * purposes and the opening balance and its day stay when left out.
  */
 const accountSchema = z.object({
   name: Schemas.name,
   iban: Schemas.iban.optional(),
+  debitIban: Schemas.iban.optional(),
   purposes: purposes.optional(),
   openingBalanceCents: Schemas.balanceCents.optional(),
   openingDate: Schemas.date("errors.openingDate").nullable().optional(),
@@ -126,6 +127,7 @@ const accountColumns = {
   name: accounts.name,
   currency: accounts.currency,
   iban: accounts.iban,
+  debitIban: accounts.debitIban,
   openingBalanceCents: accounts.openingBalanceCents,
   openingDate: accounts.openingDate,
   purposes: accounts.purposes,
@@ -191,17 +193,30 @@ export function createAccountRoutes(db: Db) {
     return { found, all };
   }
 
-  /** Throws unless no other account has the name or the IBAN. */
+  /**
+   * Throws unless no other account has the name, and no other account has
+   * either IBAN as its IBAN or debit IBAN (statement rows must tell one
+   * account).
+   */
   function assertFree(
     all: Account[],
-    { name, iban }: { name: string; iban?: string | null | undefined },
+    {
+      name,
+      iban,
+      debitIban,
+    }: {
+      name: string;
+      iban?: string | null | undefined;
+      debitIban?: string | null | undefined;
+    },
     ownId?: string,
   ) {
     const others = all.filter((a) => a.id !== ownId);
     if (others.some((a) => a.name.toLowerCase() === name.toLowerCase())) {
       throw new ApiError(400, "errors.accountNameTaken");
     }
-    if (iban && others.some((a) => a.iban === iban)) {
+    const taken = new Set(others.flatMap((a) => [a.iban, a.debitIban]));
+    if ([iban, debitIban].some((i) => i && taken.has(i))) {
       throw new ApiError(400, "errors.ibanTaken");
     }
   }
@@ -290,12 +305,13 @@ export function createAccountRoutes(db: Db) {
           kind,
           currency: requested,
           iban = null,
+          debitIban = null,
           purposes = ["current"],
           openingBalanceCents = 0,
           openingDate = null,
         } = c.req.valid("json");
         const { workspaceId } = c.var.user;
-        assertFree(await listAccounts(workspaceId), { name, iban });
+        assertFree(await listAccounts(workspaceId), { name, iban, debitIban });
         assertKindPurposes(kind, purposes);
         const currency = await recordCurrency(db, {
           workspaceId,
@@ -310,6 +326,7 @@ export function createAccountRoutes(db: Db) {
             name,
             currency,
             iban,
+            debitIban,
             purposes,
             openingBalanceCents,
             openingDate,
@@ -335,6 +352,8 @@ export function createAccountRoutes(db: Db) {
         const changes = {
           name: body.name,
           iban: body.iban === undefined ? found.iban : body.iban,
+          debitIban:
+            body.debitIban === undefined ? found.debitIban : body.debitIban,
           purposes: body.purposes ?? found.purposes,
           openingBalanceCents:
             body.openingBalanceCents ?? found.openingBalanceCents,

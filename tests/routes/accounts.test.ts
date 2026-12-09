@@ -84,6 +84,7 @@ describe("accounts", () => {
       name: "Sparkasse",
       currency: "EUR",
       iban: null,
+      debitIban: null,
       purposes: ["current"],
       openingBalanceCents: 0,
       openingDate: null,
@@ -97,6 +98,7 @@ describe("accounts", () => {
       name: "Cash",
       currency: "EUR",
       iban: null,
+      debitIban: null,
       purposes: ["current"],
       openingBalanceCents: 0,
       openingDate: null,
@@ -335,6 +337,48 @@ describe("accounts", () => {
         }),
       ),
     ).toBe("errors.ibanTaken");
+  });
+
+  test("a bank account may keep a debit IBAN, which no other account may have", async () => {
+    const ws = await withBanks();
+    // Trade Republic collects savings plans from another IBAN than its own.
+    const broker = await ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      {
+        name: "Broker",
+        kind: "bank",
+        iban: "DE89370400440532013000",
+        debitIban: "de83 1000 0000 4444 4444 44",
+      },
+      201,
+    );
+    expect(broker.debitIban).toBe("DE83100000004444444444");
+    const url = `/expenses/accounts/${broker.id}`;
+    // Editing without it keeps it; "" takes it away.
+    expect(
+      await ws.admin.json<Account>("PUT", url, { name: "Broker 2" }),
+    ).toMatchObject({ debitIban: "DE83100000004444444444" });
+
+    // Neither IBAN may be another account's IBAN or debit IBAN.
+    for (const body of [
+      { name: "Revolut", iban: "DE83100000004444444444" },
+      { name: "Revolut", debitIban: "DE83100000004444444444" },
+      { name: "Revolut", debitIban: "DE89370400440532013000" },
+    ]) {
+      const res = await ws.admin.request(
+        "PUT",
+        `/expenses/accounts/${ws.revolut.id}`,
+        body,
+      );
+      expect(await codeOf(res)).toBe("errors.ibanTaken");
+    }
+    expect(
+      await ws.admin.json<Account>("PUT", url, {
+        name: "Broker",
+        debitIban: "",
+      }),
+    ).toMatchObject({ debitIban: null });
   });
 
   test("the admin gives an account an icon; everyone fetches it", async () => {
