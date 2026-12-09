@@ -20,14 +20,21 @@ export type EntryLook = {
   place: string;
 };
 
-/** What makes two transfers look like the same move. */
+/**
+ * What makes two transfers look like the same move. A side `null` is not
+ * known yet (a top-up whose other account nobody picked): any account fits.
+ */
 export type TransferLook = {
   date: string;
   amountCents: number;
   currency: CurrencyCode;
-  fromAccountId: string;
-  toAccountId: string;
+  fromAccountId: string | null;
+  toAccountId: string | null;
 };
+
+/** Whether a transfer's side is the look's: the same account, or any when the look does not know it. */
+const sameSide = (side: string | null, look: string | null) =>
+  look === null || side === look;
 
 const unique = <T>(values: T[]) => [...new Set(values)];
 
@@ -110,7 +117,8 @@ export async function findLikeEntries(
 
 /**
  * For each of `looks`, the transfers the user may see that move its amount
- * between the same two accounts, the same way, on its day.
+ * between the same two accounts (see `TransferLook`), the same way, on its
+ * day.
  */
 export async function findLikeTransfers(
   db: Db,
@@ -127,6 +135,7 @@ export async function findLikeTransfers(
       currency: transactions.currency,
       fromAccountId: transactions.fromAccountId,
       toAccountId: transactions.toAccountId,
+      kind: transactions.kind,
       note: transactions.note,
       pending: transactions.pending,
     })
@@ -144,8 +153,9 @@ export async function findLikeTransfers(
           t.date === look.date &&
           t.amountCents === look.amountCents &&
           t.currency === look.currency &&
-          t.fromAccountId === look.fromAccountId &&
-          t.toAccountId === look.toAccountId,
+          t.kind === "transfer" &&
+          sameSide(t.fromAccountId, look.fromAccountId) &&
+          sameSide(t.toAccountId, look.toAccountId),
       )
       .map(toMatch),
   );
@@ -227,6 +237,7 @@ export async function findPendingTransfers(
       currency: transactions.currency,
       fromAccountId: transactions.fromAccountId,
       toAccountId: transactions.toAccountId,
+      kind: transactions.kind,
       note: transactions.note,
       pending: transactions.pending,
     })
@@ -250,8 +261,9 @@ export async function findPendingTransfers(
           mayComplete(t.date, look.date) &&
           t.amountCents === look.amountCents &&
           t.currency === look.currency &&
-          t.fromAccountId === look.fromAccountId &&
-          t.toAccountId === look.toAccountId,
+          t.kind === "transfer" &&
+          sameSide(t.fromAccountId, look.fromAccountId) &&
+          sameSide(t.toAccountId, look.toAccountId),
       )
       .map(toMatch),
   );

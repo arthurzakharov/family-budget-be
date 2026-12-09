@@ -4,12 +4,19 @@ import { MAX_STATEMENT_BYTES } from "@/routes/imports";
 import type {
   Account,
   ErrorResponse,
+  ImportDecision,
   ImportPreview,
   ImportResult,
   Place,
+  PublicUser,
   Transaction,
 } from "@/types/responses";
-import { type Browser, setupWorkspace, sides } from "@tests/helpers/api";
+import {
+  type Browser,
+  PASSWORD,
+  setupWorkspace,
+  sides,
+} from "@tests/helpers/api";
 import { createTestDb } from "@tests/helpers/db";
 
 let db: Db;
@@ -53,32 +60,75 @@ const form = (fields: Record<string, string | string[] | File | undefined>) => {
   return data;
 };
 
+type Fields = Record<string, string | string[] | File | undefined>;
+
+/** What `who` sees in a preview of the statement. */
+const previewOf = (who: Browser, fields: Fields) =>
+  who.json<ImportPreview>("POST", "/imports/preview", form(fields));
+
+/**
+ * The import's `rows` field: for each new row of the preview that `which`
+ * picks (all by default), the decision.
+ */
+const decideFor = (
+  preview: ImportPreview,
+  decision: ImportDecision,
+  which: (row: ImportPreview["rows"][number]) => boolean = () => true,
+) =>
+  JSON.stringify(
+    Object.fromEntries(
+      preview.rows.filter(which).map((r) => [r.key, decision]),
+    ),
+  );
+
+/** The rows of a preview that look like records already there. */
+const suspectsOf = (preview: ImportPreview) =>
+  preview.rows.filter((r) => r.matches.length > 0);
+
 describe("statement imports", () => {
-  test("a preview names the format and counts the rows", async () => {
+  test("a preview lists the account's new rows and what they need", async () => {
     const ws = await setupWorkspace(db);
 
     const preview = await ws.contributor.json<ImportPreview>(
       "POST",
-      "/expenses/imports/preview",
-      form({ file: statement(...ROWS) }),
+      "/imports/preview",
+      form({ file: statement(...ROWS), accountId: ws.cash.id }),
     );
     const unknown = await ws.contributor.json<ImportPreview>(
       "POST",
-      "/expenses/imports/preview",
-      form({ file: new File(["Date,Payee\n2026-01-01,X"], "x.csv") }),
+      "/imports/preview",
+      form({
+        file: new File(["Date,Payee\n2026-01-01,X"], "x.csv"),
+        accountId: ws.cash.id,
+      }),
     );
 
     expect(preview).toEqual({
       format: "revolut",
       columns: HEADER.split(","),
-      rows: 3,
-      transfers: 0,
-      pending: 0,
-      topUps: false,
-      choices: [],
       skipped: 1,
       duplicates: 0,
-      suspects: [],
+      ownPurposes: ["current"],
+      rows: [
+        {
+          key: expect.any(String),
+          date: "2026-11-02",
+          kind: "expense",
+          amountCents: 1234,
+          currency: "EUR",
+          place: "Rewe",
+          details: "",
+          pending: false,
+          toldAccountId: null,
+          topUp: false,
+          otherAccountId: null,
+          otherPurposes: [],
+          needs: [],
+          matches: [],
+        },
+        expect.objectContaining({ date: "2026-11-03", kind: "income" }),
+        expect.objectContaining({ date: "2026-11-04", amountCents: 500 }),
+      ],
       currencies: ["EUR"],
       from: "2026-11-02",
       till: "2026-11-04",
@@ -86,10 +136,17 @@ describe("statement imports", () => {
     expect(unknown).toMatchObject({
       format: null,
       columns: ["Date", "Payee"],
-      rows: 0,
+      rows: [],
       from: null,
       till: null,
     });
+    // The account comes first.
+    const without = await ws.contributor.request(
+      "POST",
+      "/imports/preview",
+      form({ file: statement(...ROWS) }),
+    );
+    expect(await codeOf(without)).toBe("errors.account");
   });
 
   test("imports rows as entries with places; a second import adds nothing", async () => {
@@ -100,23 +157,23 @@ describe("statement imports", () => {
       { name: "rewe", expenseCategoryId: "groceries" },
       201,
     );
-    const fields = { accountId: ws.cash.id, groupId: ws.g1.id };
+    const fields = { accountId: ws.cash.id };
 
     const result = await ws.contributor.json<ImportResult>(
       "POST",
-      "/expenses/imports",
+      "/imports",
       form({ file: statement(...ROWS), ...fields }),
       201,
     );
     const again = await ws.contributor.json<ImportResult>(
       "POST",
-      "/expenses/imports",
+      "/imports",
       form({ file: statement(...ROWS), ...fields }),
       201,
     );
     const preview = await ws.contributor.json<ImportPreview>(
       "POST",
-      "/expenses/imports/preview",
+      "/imports/preview",
       form({ file: statement(...ROWS), accountId: ws.cash.id }),
     );
 
@@ -173,11 +230,10 @@ describe("statement imports", () => {
     const ws = await setupWorkspace(db);
     await ws.contributor.json(
       "POST",
-      "/expenses/imports",
+      "/imports",
       form({
         file: statement(...ROWS),
         accountId: ws.cash.id,
-        groupId: ws.g1.id,
       }),
       201,
     );
@@ -203,11 +259,10 @@ describe("statement imports", () => {
     const ws = await setupWorkspace(db);
     await ws.contributor.json(
       "POST",
-      "/expenses/imports",
+      "/imports",
       form({
         file: statement(...ROWS),
         accountId: ws.cash.id,
-        groupId: ws.g1.id,
       }),
       201,
     );
@@ -240,29 +295,63 @@ describe("statement imports", () => {
           201,
         ),
       );
-    const ok = {
-      file: statement(ROWS[0]!),
-      accountId: ws.cash.id,
-      groupId: ws.g1.id,
-    };
+    const ok = { file: statement(ROWS[0]!), accountId: ws.cash.id };
+    const preview = await previewOf(ws.admin, ok);
+    const rows = (decision: ImportDecision) => decideFor(preview, decision);
 
     const byAdmin = await ws.admin.json<ImportResult>(
       "POST",
-      "/expenses/imports",
-      form({ ...ok, userId: ws.users.contributor.id }),
+      "/imports",
+      // Vera has one group: it is hers.
+      form({ ...ok, rows: rows({ userId: ws.users.contributor.id }) }),
       201,
     );
     expect(byAdmin.added).toBe(1);
     const [entry] = await readEntries(ws.admin);
-    expect(entry!.userId).toBe(ws.users.contributor.id);
+    expect(entry).toMatchObject({
+      userId: ws.users.contributor.id,
+      groupId: ws.g1.id,
+    });
 
-    const cases: [Record<string, string | File | undefined>, string][] = [
-      [{ ...ok, userId: undefined }, "errors.user"],
+    // Each row says what is wrong with it.
+    const second = { file: statement(ROWS[2]!), accountId: ws.cash.id };
+    const secondPreview = await previewOf(ws.admin, second);
+    for (const [decision, field, code] of [
+      [{}, "userId", "errors.user"],
+      [{ userId: ws.users.admin.id }, "userId", "errors.user"],
       // Vera is not in g2: her records there would be hidden from her.
       [
-        { ...ok, userId: ws.users.contributor.id, groupId: ws.g2.id },
-        "errors.userGroup",
+        { userId: ws.users.contributor.id, groupId: ws.g2.id },
+        "groupId",
+        "errors.group",
       ],
+    ] as const) {
+      const res = await ws.admin.request(
+        "POST",
+        "/imports",
+        form({ ...second, rows: decideFor(secondPreview, decision) }),
+      );
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({
+        code,
+        issues: [
+          {
+            path: `form.rows.${secondPreview.rows[0]!.key}.${field}`,
+            message: code,
+          },
+        ],
+      });
+    }
+
+    const coinsOnly = await ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      { name: "Exchange", kind: "bank", purposes: ["crypto"] },
+      201,
+    );
+    const cases: [Fields, string][] = [
+      // A statement is of money the account holds besides its crypto.
+      [{ ...ok, accountId: coinsOnly.id }, "errors.accountPurpose"],
       [{ ...ok, file: new File(["Date\n1"], "x.csv") }, "errors.importFormat"],
       [{ ...ok, accountId: usd.id }, "errors.importCurrency"],
       [{ ...ok, accountId: crypto.randomUUID() }, "errors.account"],
@@ -275,44 +364,136 @@ describe("statement imports", () => {
         },
         "errors.importFile",
       ],
+      [{ ...ok, rows: "not json" }, "errors.importRows"],
+      [{ ...ok, rows: "[1]" }, "errors.importRows"],
+      [
+        { ...ok, rows: JSON.stringify({ x: { groupId: "nope" } }) },
+        "errors.group",
+      ],
     ];
     for (const [fields, code] of cases) {
-      const res = await ws.admin.request(
-        "POST",
-        "/expenses/imports",
-        form(fields),
-      );
+      const res = await ws.admin.request("POST", "/imports", form(fields));
       expect(res.status).toBe(400);
       expect(await codeOf(res)).toBe(code);
     }
 
     const otherGroup = await ws.contributor.request(
       "POST",
-      "/expenses/imports",
-      form({ ...ok, groupId: ws.g2.id }),
+      "/imports",
+      form({
+        ...ok,
+        file: statement(ROWS[2]!),
+        rows: decideFor(
+          await previewOf(ws.contributor, {
+            ...ok,
+            file: statement(ROWS[2]!),
+          }),
+          { groupId: ws.g2.id },
+        ),
+      }),
     );
-    expect(await codeOf(otherGroup)).toBe("errors.group");
+    expect(await otherGroup.json()).toMatchObject({
+      code: "errors.group",
+      issues: [{ path: expect.stringMatching(/^form\.rows\..+\.groupId$/) }],
+    });
     const badAccount = await ws.contributor.request(
       "POST",
-      "/expenses/imports/preview",
+      "/imports/preview",
       form({ file: statement(), accountId: crypto.randomUUID() }),
     );
     expect(await codeOf(badAccount)).toBe("errors.account");
     expect(
-      (await ws.viewer.request("POST", "/expenses/imports/preview", form(ok)))
-        .status,
+      (await ws.viewer.request("POST", "/imports/preview", form(ok))).status,
     ).toBe(403);
+  });
+
+  test("any row may become a transfer with an account picked for it", async () => {
+    const ws = await setupWorkspace(db);
+    const vera = await ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      { name: "Revolut (Vera)", kind: "bank", purposes: ["current", "crypto"] },
+      201,
+    );
+    const fields = {
+      file: statement(ROWS[0]!, ROWS[2]!),
+      accountId: ws.cash.id,
+    };
+    const preview = await previewOf(ws.contributor, fields);
+    const first = preview.rows[0]!;
+    const rows = JSON.stringify({
+      [first.key]: { otherAccountId: vera.id, otherPurpose: "current" },
+    });
+    expect(
+      (await previewOf(ws.contributor, { ...fields, rows })).rows[0],
+    ).toMatchObject({
+      topUp: false,
+      otherAccountId: vera.id,
+      otherPurposes: ["current", "crypto"],
+      needs: [],
+    });
+
+    expect(
+      await ws.contributor.json<ImportResult>(
+        "POST",
+        "/imports",
+        form({ ...fields, rows }),
+        201,
+      ),
+    ).toMatchObject({ added: 1, transfers: 1 });
+    expect(await readTransfers(ws.contributor)).toEqual([
+      expect.objectContaining({
+        fromAccountId: ws.cash.id,
+        toAccountId: vera.id,
+        toPurpose: "current",
+        amountCents: 1234,
+        placeId: null,
+      }),
+    ]);
+  });
+
+  test("a row's group may be left out only when its user has one", async () => {
+    const ws = await setupWorkspace(db);
+    const both = await ws.admin.json<PublicUser>(
+      "POST",
+      "/users",
+      {
+        name: "Granny",
+        role: "contributor",
+        password: PASSWORD,
+        groupIds: [ws.g1.id, ws.g2.id],
+      },
+      201,
+    );
+    const fields = { file: statement(ROWS[0]!), accountId: ws.cash.id };
+    const preview = await previewOf(ws.admin, fields);
+    const send = (decision: ImportDecision) =>
+      ws.admin.request(
+        "POST",
+        "/imports",
+        form({ ...fields, rows: decideFor(preview, decision) }),
+      );
+
+    const unsaid = await send({ userId: both.id });
+    expect(await unsaid.json()).toMatchObject({
+      code: "errors.importGroup",
+      issues: [{ path: `form.rows.${preview.rows[0]!.key}.groupId` }],
+    });
+    expect((await send({ userId: both.id, groupId: ws.g2.id })).status).toBe(
+      201,
+    );
+    const [entry] = await readEntries(ws.admin);
+    expect(entry).toMatchObject({ userId: both.id, groupId: ws.g2.id });
   });
 
   test("a statement without rows adds nothing", async () => {
     const ws = await setupWorkspace(db);
     const result = await ws.contributor.json<ImportResult>(
       "POST",
-      "/expenses/imports",
+      "/imports",
       form({
         file: statement(ROWS[3]!),
         accountId: ws.cash.id,
-        groupId: ws.g1.id,
       }),
       201,
     );
@@ -340,44 +521,61 @@ describe("statement imports", () => {
       "Topup,Current,2026-11-06 10:00:00,2026-11-06 10:00:00,Top-up by *1234,50,0,EUR,COMPLETED,150",
       "Topup,Current,2026-11-07 10:00:00,2026-11-07 10:00:00,Top-up reversal,-20,0,EUR,COMPLETED,130",
     ];
-    const fields = {
-      accountId: ws.cash.id,
-      transferAccountId: bank.id,
-      groupId: ws.g1.id,
-    };
+    const fields = { file: statement(...rows), accountId: ws.cash.id };
 
-    const preview = await ws.contributor.json<ImportPreview>(
+    const preview = await previewOf(ws.contributor, fields);
+    // Each top-up needs its account, row by row; none is the default.
+    const missing = await ws.contributor.request(
       "POST",
-      "/expenses/imports/preview",
-      form({ file: statement(...rows), accountId: ws.cash.id }),
+      "/imports",
+      form(fields),
     );
+    expect(await missing.json()).toMatchObject({
+      code: "errors.importAccount",
+      issues: preview.rows
+        .filter((r) => r.topUp)
+        .map((r) => ({
+          path: `form.rows.${r.key}.otherAccountId`,
+          message: "errors.importAccount",
+        })),
+    });
+    const decided = {
+      ...fields,
+      rows: decideFor(preview, { otherAccountId: bank.id }, (r) => r.topUp),
+    };
+    const picked = await previewOf(ws.contributor, decided);
     const result = await ws.contributor.json<ImportResult>(
       "POST",
-      "/expenses/imports",
-      form({ file: statement(...rows), ...fields }),
+      "/imports",
+      form(decided),
       201,
     );
     const again = await ws.contributor.json<ImportResult>(
       "POST",
-      "/expenses/imports",
-      form({ file: statement(...rows), ...fields }),
+      "/imports",
+      form(fields),
       201,
     );
-    const previewAgain = await ws.contributor.json<ImportPreview>(
-      "POST",
-      "/expenses/imports/preview",
-      form({ file: statement(...rows), accountId: ws.cash.id }),
-    );
+    const previewAgain = await previewOf(ws.contributor, fields);
 
-    expect(preview).toMatchObject({
-      rows: 3,
-      transfers: 2,
-      topUps: true,
-      duplicates: 0,
-    });
+    expect(preview.duplicates).toBe(0);
+    expect(
+      preview.rows.map((r) => [r.date, r.topUp, r.otherAccountId, r.needs]),
+    ).toEqual([
+      ["2026-11-02", false, null, []],
+      ["2026-11-06", true, null, ["otherAccount"]],
+      ["2026-11-07", true, null, ["otherAccount"]],
+    ]);
+    expect(
+      picked.rows.map((r) => [r.otherAccountId, r.otherPurposes, r.needs]),
+    ).toEqual([
+      [null, [], []],
+      [bank.id, ["current"], []],
+      [bank.id, ["current"], []],
+    ]);
     expect(result).toMatchObject({ added: 1, transfers: 2, duplicates: 0 });
     expect(again).toMatchObject({ added: 0, transfers: 0, duplicates: 3 });
-    expect(previewAgain.duplicates).toBe(3);
+    expect(previewAgain).toMatchObject({ duplicates: 3, rows: [] });
     const moved = await readTransfers(ws.contributor);
     expect(moved.map(({ id: _id, ...t }) => t)).toEqual([
       {
@@ -433,39 +631,44 @@ describe("statement imports", () => {
       "REVX_TRANSFER,Current,2026-12-01 10:00:00,2026-12-01 10:00:00,Revolut X → EUR,250,0,EUR,COMPLETED,278.75",
     ];
 
-    const blind = await ws.contributor.json<ImportPreview>(
-      "POST",
-      "/expenses/imports/preview",
-      form({ file: statement(...rows) }),
-    );
     const preview = await ws.contributor.json<ImportPreview>(
       "POST",
-      "/expenses/imports/preview",
+      "/imports/preview",
       form({ file: statement(...rows), accountId: revolut.id }),
     );
     const refused = await ws.contributor.request(
       "POST",
-      "/expenses/imports",
+      "/imports",
       form({
         file: statement(...rows),
         accountId: plain.id,
-        groupId: ws.g1.id,
       }),
     );
     const result = await ws.contributor.json<ImportResult>(
       "POST",
-      "/expenses/imports",
+      "/imports",
       form({
         file: statement(...rows),
         accountId: revolut.id,
-        groupId: ws.g1.id,
       }),
       201,
     );
 
-    // They are not top-ups: no other account to pick.
-    expect(blind).toMatchObject({ transfers: 2, topUps: false });
-    expect(preview).toMatchObject({ transfers: 2, topUps: false, choices: [] });
+    // They are not top-ups: the statement names the other side, the
+    // account's crypto, and its everyday money is the only other purpose.
+    expect(preview.ownPurposes).toEqual(["current"]);
+    expect(
+      preview.rows.map((r) => [
+        r.toldAccountId,
+        r.topUp,
+        r.otherPurposes,
+        r.needs,
+      ]),
+    ).toEqual([
+      [null, false, [], []],
+      [revolut.id, false, ["crypto"], []],
+      [revolut.id, false, ["crypto"], []],
+    ]);
     expect(refused.status).toBe(400);
     expect(await codeOf(refused)).toBe("errors.importCrypto");
     expect(result).toMatchObject({ added: 1, transfers: 2 });
@@ -495,31 +698,29 @@ describe("statement imports", () => {
     ) =>
       ws.contributor.json<ImportResult>(
         "POST",
-        "/expenses/imports",
+        "/imports",
         form({
           file: statement(...rows),
           accountId: ws.cash.id,
-          groupId: ws.g1.id,
-          keep,
+          rows: keep && JSON.stringify({ [keep]: { keep: true } }),
         }),
         201,
       );
-    const previewOf = (
+    const previewRows = (
       ws: Awaited<ReturnType<typeof setupWorkspace>>,
       rows: string[],
     ) =>
-      ws.contributor.json<ImportPreview>(
-        "POST",
-        "/expenses/imports/preview",
-        form({ file: statement(...rows), accountId: ws.cash.id }),
-      );
+      previewOf(ws.contributor, {
+        file: statement(...rows),
+        accountId: ws.cash.id,
+      });
     const entriesOf = (ws: Awaited<ReturnType<typeof setupWorkspace>>) =>
       readEntries(ws.contributor);
 
     test("are imported, and their completed row fills them in once confirmed a duplicate", async () => {
       const ws = await setupWorkspace(db);
 
-      expect((await previewOf(ws, [PENDING])).pending).toBe(1);
+      expect((await previewRows(ws, [PENDING])).rows[0]!.pending).toBe(true);
       expect(await importInto(ws, [PENDING])).toMatchObject({ added: 1 });
       // The same pending row again is imported before.
       expect(await importInto(ws, [PENDING])).toMatchObject({
@@ -535,9 +736,8 @@ describe("statement imports", () => {
       });
 
       // Completed a day later: the user is asked, as for a duplicate.
-      const preview = await previewOf(ws, [COMPLETED]);
-      expect(preview.pending).toBe(0);
-      expect(preview.suspects).toEqual([
+      const preview = await previewRows(ws, [COMPLETED]);
+      expect(preview.rows).toEqual([
         expect.objectContaining({
           date: "2026-12-10",
           matches: [
@@ -571,18 +771,21 @@ describe("statement imports", () => {
         updated: 0,
         duplicates: 1,
       });
-      const later = await previewOf(ws, [COMPLETED.replace("-9.66", "-1.00")]);
-      expect(later.suspects).toEqual([]);
+      const later = await previewRows(ws, [
+        COMPLETED.replace("-9.66", "-1.00"),
+      ]);
+      expect(later.rows[0]!.matches).toEqual([]);
     });
 
     test("a completed row kept as another payment leaves the pending one as it is", async () => {
       const ws = await setupWorkspace(db);
       await importInto(ws, [PENDING]);
-      const { suspects } = await previewOf(ws, [COMPLETED]);
+      const { rows } = await previewRows(ws, [COMPLETED]);
 
-      expect(await importInto(ws, [COMPLETED], suspects[0]!.key)).toMatchObject(
-        { added: 1, updated: 0 },
-      );
+      expect(await importInto(ws, [COMPLETED], rows[0]!.key)).toMatchObject({
+        added: 1,
+        updated: 0,
+      });
       expect(
         (await entriesOf(ws))
           .toSorted((a, b) => a.date.localeCompare(b.date))
@@ -597,10 +800,10 @@ describe("statement imports", () => {
       const ws = await setupWorkspace(db);
       await importInto(ws, [PENDING]);
 
-      const { suspects } = await previewOf(ws, [
+      const { rows } = await previewRows(ws, [
         COMPLETED.replace("2026-12-10 07:00:00", "2026-12-09 20:00:00"),
       ]);
-      expect(suspects[0]!.matches).toEqual([
+      expect(rows[0]!.matches).toEqual([
         expect.objectContaining({ pending: true }),
       ]);
     });
@@ -609,10 +812,10 @@ describe("statement imports", () => {
       const ws = await setupWorkspace(db);
       await importInto(ws, [PENDING]);
 
-      const { suspects } = await previewOf(ws, [
+      const { rows } = await previewRows(ws, [
         COMPLETED.replace("2026-12-10 07:00:00", "2026-12-17 07:00:00"),
       ]);
-      expect(suspects).toEqual([]);
+      expect(rows[0]!.matches).toEqual([]);
     });
 
     test("pending top-ups are filled in by their completed row", async () => {
@@ -625,23 +828,27 @@ describe("statement imports", () => {
       );
       const topUp = (state: string, completed: string) =>
         `Topup,Current,2026-12-08 10:00:00,${completed},Top-up,50,0,EUR,${state},`;
-      const send = (row: string) =>
+      const send = (row: string, rows?: string) =>
         ws.contributor.json<ImportResult>(
           "POST",
-          "/expenses/imports",
-          form({
-            file: statement(row),
-            accountId: ws.cash.id,
-            transferAccountId: bank.id,
-            groupId: ws.g1.id,
-          }),
+          "/imports",
+          form({ file: statement(row), accountId: ws.cash.id, rows }),
           201,
         );
+      const pending = topUp("PENDING", "");
+      const preview = await previewRows(ws, [pending]);
 
-      expect(await send(topUp("PENDING", ""))).toMatchObject({ transfers: 1 });
       expect(
-        await send(topUp("COMPLETED", "2026-12-09 09:00:00")),
-      ).toMatchObject({ transfers: 0, updated: 1 });
+        await send(pending, decideFor(preview, { otherAccountId: bank.id })),
+      ).toMatchObject({ transfers: 1 });
+      // The completed row finds the pending transfer without its account
+      // being picked again.
+      const completed = topUp("COMPLETED", "2026-12-09 09:00:00");
+      expect((await previewRows(ws, [completed])).rows[0]).toMatchObject({
+        needs: ["otherAccount"],
+        matches: [expect.objectContaining({ pending: true })],
+      });
+      expect(await send(completed)).toMatchObject({ transfers: 0, updated: 1 });
       const moved = await readTransfers(ws.contributor);
       expect(moved.map((t) => [t.date, t.amountCents])).toEqual([
         ["2026-12-09", 5000],
@@ -649,67 +856,100 @@ describe("statement imports", () => {
     });
   });
 
-  test("top-ups need another account in the same currency", async () => {
+  test("a top-up's account is one of the workspace's, in the same currency", async () => {
     const ws = await setupWorkspace(db);
     await ws.admin.json("PUT", "/currencies", { enabled: ["EUR", "USD"] });
-    const usd = await ws.admin.json<Account>(
-      "POST",
-      "/expenses/accounts",
-      { name: "Dollars", kind: "bank", currency: "USD" },
-      201,
-    );
-    const savings = await ws.admin.json<Account>(
-      "POST",
-      "/expenses/accounts",
-      { name: "Savings", kind: "bank", purposes: ["etf"] },
-      201,
-    );
-    const ok = {
+    const add = (body: object) =>
+      ws.admin.json<Account>("POST", "/expenses/accounts", body, 201);
+    const usd = await add({ name: "Dollars", kind: "bank", currency: "USD" });
+    const savings = await add({
+      name: "Savings",
+      kind: "bank",
+      purposes: ["current", "deposit"],
+    });
+    const fields = {
       file: statement(
         "Topup,Current,2026-11-06 10:00:00,2026-11-06 10:00:00,Top-up,50,0,EUR,COMPLETED,150",
       ),
       accountId: ws.cash.id,
-      groupId: ws.g1.id,
     };
+    const preview = await previewOf(ws.contributor, fields);
+    const key = preview.rows[0]!.key;
 
-    const cases: [Record<string, string | File | undefined>, string][] = [
-      [ok, "errors.importTransferAccount"],
+    for (const [decision, field, code] of [
+      [{}, "otherAccountId", "errors.importAccount"],
+      // Cash to its own everyday money moves nothing.
       [
-        { ...ok, transferAccountId: ws.cash.id },
-        "errors.importTransferAccount",
+        { otherAccountId: ws.cash.id },
+        "otherAccountId",
+        "errors.sameTransferSide",
       ],
-      [{ ...ok, transferAccountId: "nope" }, "errors.importTransferAccount"],
-      [{ ...ok, transferAccountId: usd.id }, "errors.importCurrency"],
-      // Top-ups come from everyday money.
-      [{ ...ok, transferAccountId: savings.id }, "errors.accountPurpose"],
-      [{ ...ok, transferAccountId: crypto.randomUUID() }, "errors.account"],
-    ];
-    for (const [fields, code] of cases) {
+      [{ otherAccountId: usd.id }, "otherAccountId", "errors.importCurrency"],
+      [
+        { otherAccountId: crypto.randomUUID() },
+        "otherAccountId",
+        "errors.account",
+      ],
+      [{ otherAccountId: savings.id }, "otherPurpose", "errors.importPurpose"],
+      [
+        { otherAccountId: savings.id, otherPurpose: "etf" },
+        "otherPurpose",
+        "errors.accountPurpose",
+      ],
+    ] as const) {
       const res = await ws.contributor.request(
         "POST",
-        "/expenses/imports",
-        form(fields),
+        "/imports",
+        form({ ...fields, rows: JSON.stringify({ [key]: decision }) }),
       );
-      expect(await codeOf(res)).toBe(code);
+      expect(await res.json()).toMatchObject({
+        code,
+        issues: [{ path: `form.rows.${key}.${field}`, message: code }],
+      });
     }
-    // A statement of top-ups only has no entries to look for.
+    const badId = await ws.contributor.request(
+      "POST",
+      "/imports",
+      form({
+        ...fields,
+        rows: JSON.stringify({ [key]: { otherAccountId: "nope" } }),
+      }),
+    );
+    expect(await codeOf(badId)).toBe("errors.account");
+
+    // From the deposit; or, after all, income from outside the household.
+    const fromDeposit = await previewOf(ws.contributor, {
+      ...fields,
+      rows: JSON.stringify({
+        [key]: { otherAccountId: savings.id, otherPurpose: "deposit" },
+      }),
+    });
+    expect(fromDeposit.rows[0]).toMatchObject({
+      otherAccountId: savings.id,
+      otherPurposes: ["current", "deposit"],
+      needs: [],
+    });
     expect(
-      await ws.contributor.json<ImportPreview>(
+      await ws.contributor.json<ImportResult>(
         "POST",
-        "/expenses/imports/preview",
-        form({ file: ok.file, accountId: ws.cash.id }),
+        "/imports",
+        form({
+          ...fields,
+          rows: JSON.stringify({ [key]: { otherAccountId: null } }),
+        }),
+        201,
       ),
-    ).toMatchObject({ rows: 1, transfers: 1, duplicates: 0 });
+    ).toMatchObject({ added: 1, transfers: 0 });
   });
 });
 
 describe("duplicates", () => {
   test("overlapping statements add each row once", async () => {
     const ws = await setupWorkspace(db);
-    const fields = { accountId: ws.cash.id, groupId: ws.g1.id };
+    const fields = { accountId: ws.cash.id };
     await ws.contributor.json(
       "POST",
-      "/expenses/imports",
+      "/imports",
       form({ file: statement(ROWS[0]!, ROWS[1]!), ...fields }),
       201,
     );
@@ -717,17 +957,20 @@ describe("duplicates", () => {
     const later = statement(ROWS[1]!, ROWS[2]!);
     const preview = await ws.contributor.json<ImportPreview>(
       "POST",
-      "/expenses/imports/preview",
+      "/imports/preview",
       form({ file: later, accountId: ws.cash.id }),
     );
     const result = await ws.contributor.json<ImportResult>(
       "POST",
-      "/expenses/imports",
+      "/imports",
       form({ file: later, ...fields }),
       201,
     );
 
-    expect(preview).toMatchObject({ rows: 2, duplicates: 1, suspects: [] });
+    expect(preview.duplicates).toBe(1);
+    expect(preview.rows.map((r) => [r.date, r.matches])).toEqual([
+      ["2026-11-04", []],
+    ]);
     expect(result).toMatchObject({ added: 1, duplicates: 1 });
   });
 
@@ -761,26 +1004,25 @@ describe("duplicates", () => {
       "Card Payment,Current,2026-11-08 10:00:00,2026-11-08 10:00:00,,-7,0,EUR,COMPLETED,1",
     ];
 
-    const preview = await ws.contributor.json<ImportPreview>(
-      "POST",
-      "/expenses/imports/preview",
-      form({ file: statement(...rows), accountId: ws.cash.id }),
-    );
-    const blind = await ws.contributor.json<ImportPreview>(
-      "POST",
-      "/expenses/imports/preview",
-      form({ file: statement(...rows) }),
-    );
+    const preview = await previewOf(ws.contributor, {
+      file: statement(...rows),
+      accountId: ws.cash.id,
+    });
+    // Someone who does not see them is not asked.
+    const blind = await previewOf(ws.other, {
+      file: statement(...rows),
+      accountId: ws.cash.id,
+    });
 
-    const suspect = {
-      key: expect.any(String),
-      kind: "expense" as const,
-      currency: "EUR" as const,
-      transfer: false,
-    };
-    expect(preview.suspects).toEqual([
+    expect(
+      suspectsOf(preview).map(({ date, amountCents, place, matches }) => ({
+        date,
+        amountCents,
+        place,
+        matches,
+      })),
+    ).toEqual([
       {
-        ...suspect,
         date: "2026-11-02",
         amountCents: 1234,
         place: "Rewe",
@@ -794,7 +1036,6 @@ describe("duplicates", () => {
         ],
       },
       {
-        ...suspect,
         date: "2026-11-08",
         amountCents: 700,
         place: "",
@@ -808,17 +1049,16 @@ describe("duplicates", () => {
         ],
       },
     ]);
-    expect(blind.suspects).toEqual([]);
+    expect(suspectsOf(blind)).toEqual([]);
 
     // The unnamed one is a separate payment; the Rewe one is the same.
     const result = await ws.contributor.json<ImportResult>(
       "POST",
-      "/expenses/imports",
+      "/imports",
       form({
         file: statement(...rows),
         accountId: ws.cash.id,
-        groupId: ws.g1.id,
-        keep: preview.suspects[1]!.key,
+        rows: JSON.stringify({ [suspectsOf(preview)[1]!.key]: { keep: true } }),
       }),
       201,
     );
@@ -859,40 +1099,30 @@ describe("duplicates", () => {
       "Topup,Current,2026-11-06 10:00:00,2026-11-06 10:00:00,Top-up,50,0,EUR,COMPLETED,150",
       "Topup,Current,2026-11-07 10:00:00,2026-11-07 10:00:00,Top-up reversal,-20,0,EUR,COMPLETED,130",
     ];
-    const fields = { accountId: ws.cash.id, transferAccountId: bank.id };
+    const fields = { file: statement(...rows), accountId: ws.cash.id };
+    const open = await previewOf(ws.contributor, fields);
+    const picked = {
+      ...fields,
+      rows: decideFor(open, { otherAccountId: bank.id }),
+    };
+    const preview = await previewOf(ws.contributor, picked);
+    const blind = await previewOf(ws.other, picked);
 
-    const preview = await ws.contributor.json<ImportPreview>(
-      "POST",
-      "/expenses/imports/preview",
-      form({ file: statement(...rows), ...fields }),
-    );
-    const withoutOther = await ws.contributor.json<ImportPreview>(
-      "POST",
-      "/expenses/imports/preview",
-      form({ file: statement(...rows), accountId: ws.cash.id }),
-    );
-    const noTopups = await ws.contributor.json<ImportPreview>(
-      "POST",
-      "/expenses/imports/preview",
-      form({ file: statement(ROWS[0]!), ...fields }),
-    );
-
-    expect(preview.suspects.map((s) => [s.date, s.transfer])).toEqual([
-      ["2026-11-06", true],
-      ["2026-11-07", true],
+    expect(suspectsOf(preview).map((s) => s.date)).toEqual([
+      "2026-11-06",
+      "2026-11-07",
     ]);
-    expect(preview.suspects[1]!.matches).toHaveLength(1);
-    expect(withoutOther.suspects).toEqual([]);
-    expect(noTopups.suspects).toEqual([]);
+    expect(suspectsOf(preview)[1]!.matches).toHaveLength(1);
+    // Without an account picked, a transfer of either account fits.
+    expect(suspectsOf(open)[1]!.matches).toHaveLength(1);
+    expect(suspectsOf(blind)).toEqual([]);
 
     const kept = await ws.contributor.json<ImportResult>(
       "POST",
-      "/expenses/imports",
+      "/imports",
       form({
-        file: statement(...rows),
         ...fields,
-        groupId: ws.g1.id,
-        keep: preview.suspects.map((s) => s.key),
+        rows: decideFor(preview, { otherAccountId: bank.id, keep: true }),
       }),
       201,
     );
@@ -1008,36 +1238,41 @@ describe("duplicates", () => {
       const bank = await add("Sparkasse", OWN);
       const revolut = await add("Revolut", REVOLUT);
       const tradeRepublic = await add("Trade Republic", TRADE_REPUBLIC);
-      const fields = { accountId: bank.id, groupId: ws.g1.id };
+      const fields = { accountId: bank.id };
 
-      const blind = await ws.contributor.json<ImportPreview>(
-        "POST",
-        "/expenses/imports/preview",
-        form({ file: sparkasse(...ROWS) }),
-      );
+      const preview = await previewOf(ws.contributor, {
+        file: sparkasse(...ROWS),
+        ...fields,
+      });
       const result = await ws.contributor.json<ImportResult>(
         "POST",
-        "/expenses/imports",
+        "/imports",
         form({ file: sparkasse(...ROWS), ...fields }),
         201,
       );
       const again = await ws.contributor.json<ImportResult>(
         "POST",
-        "/expenses/imports",
+        "/imports",
         form({ file: sparkasse(...ROWS), ...fields }),
         201,
       );
 
-      expect(blind).toMatchObject({
+      expect(preview).toMatchObject({
         format: "sparkasse",
-        rows: 5,
-        transfers: 2,
-        pending: 1,
-        topUps: false,
         skipped: 0,
         from: "2026-11-26",
         till: "2026-12-07",
       });
+      // The IBANs tell the other accounts: nothing to pick.
+      expect(
+        preview.rows.map((r) => [r.date, r.toldAccountId, r.pending, r.needs]),
+      ).toEqual([
+        ["2026-11-26", null, false, []],
+        ["2026-12-01", tradeRepublic.id, false, []],
+        ["2026-12-01", null, false, []],
+        ["2026-12-05", revolut.id, false, []],
+        ["2026-12-07", null, true, []],
+      ]);
       expect(result).toMatchObject({
         format: "sparkasse",
         added: 3,
@@ -1086,66 +1321,89 @@ describe("duplicates", () => {
         iban: TRADE_REPUBLIC,
         purposes: ["deposit", "etf"],
       });
-      const fields = { accountId: bank.id, groupId: ws.g1.id };
+      const fields = { accountId: bank.id };
       const [, toTr] = ROWS;
 
       // Oldest first.
       const earlier = toTr!.with(4, "DATUM 01.11.2026, 10.00 UHR");
-      const both = await ws.contributor.json<ImportPreview>(
-        "POST",
-        "/expenses/imports/preview",
-        form({ file: sparkasse(toTr!, earlier), accountId: bank.id }),
-      );
-      expect(both.choices.map((c) => c.date)).toEqual([
+      const both = await previewOf(ws.contributor, {
+        file: sparkasse(toTr!, earlier),
+        ...fields,
+      });
+      expect(both.rows.map((r) => r.date)).toEqual([
         "2026-11-01",
         "2026-12-01",
       ]);
-      const preview = await ws.contributor.json<ImportPreview>(
-        "POST",
-        "/expenses/imports/preview",
-        form({ file: sparkasse(...ROWS), accountId: bank.id }),
-      );
-      expect(preview.choices).toEqual([
-        {
-          key: expect.any(String),
-          date: "2026-12-01",
-          kind: "expense",
-          amountCents: 20000,
-          currency: "EUR",
-          place: "Max Mustermann",
-          details: "top-up 0001 DATUM 01.12.2026, 14.14 UHR",
-          accountId: tr.id,
-          purposes: ["deposit", "etf"],
-        },
-      ]);
-      const key = preview.choices[0]!.key;
-      for (const [purposes, code] of [
+      const preview = await previewOf(ws.contributor, {
+        file: sparkasse(...ROWS),
+        ...fields,
+      });
+      const choice = preview.rows.find((r) => r.needs.length > 0)!;
+      expect(choice).toEqual({
+        key: expect.any(String),
+        date: "2026-12-01",
+        kind: "expense",
+        amountCents: 20000,
+        currency: "EUR",
+        place: "Max Mustermann",
+        details: "top-up 0001 DATUM 01.12.2026, 14.14 UHR",
+        pending: false,
+        toldAccountId: tr.id,
+        topUp: false,
+        otherAccountId: tr.id,
+        otherPurposes: ["deposit", "etf"],
+        needs: ["otherPurpose"],
+        matches: [],
+      });
+      const key = choice.key;
+      for (const [rows, code] of [
         [undefined, "errors.importPurpose"],
-        ["not json", "errors.importPurpose"],
-        [JSON.stringify({ [key]: "current" }), "errors.accountPurpose"],
+        ["not json", "errors.importRows"],
+        [
+          JSON.stringify({ [key]: { otherPurpose: "current" } }),
+          "errors.accountPurpose",
+        ],
       ] as const) {
         const res = await ws.contributor.request(
           "POST",
-          "/expenses/imports",
-          form({ file: sparkasse(toTr!), ...fields, purposes }),
+          "/imports",
+          form({ file: sparkasse(toTr!), ...fields, rows }),
         );
         expect(await codeOf(res)).toBe(code);
       }
-      // Statements are of everyday money.
-      const intoSavings = await ws.contributor.request(
+      // Into an account of several purposes, each row says which it is of.
+      const intoSavings = { file: sparkasse(ROWS[0]!), accountId: tr.id };
+      const savingsPreview = await previewOf(ws.contributor, intoSavings);
+      expect(savingsPreview.ownPurposes).toEqual(["deposit", "etf"]);
+      expect(savingsPreview.rows[0]!.needs).toEqual(["ownPurpose"]);
+      const unpicked = await ws.contributor.request(
         "POST",
-        "/expenses/imports",
-        form({ file: sparkasse(toTr!), accountId: tr.id, groupId: ws.g1.id }),
+        "/imports",
+        form(intoSavings),
       );
-      expect(await codeOf(intoSavings)).toBe("errors.accountPurpose");
+      expect(await unpicked.json()).toMatchObject({
+        code: "errors.importPurpose",
+        issues: [
+          { path: `form.rows.${savingsPreview.rows[0]!.key}.ownPurpose` },
+        ],
+      });
+      const wrong = await ws.contributor.request(
+        "POST",
+        "/imports",
+        form({
+          ...intoSavings,
+          rows: decideFor(savingsPreview, { ownPurpose: "current" }),
+        }),
+      );
+      expect(await codeOf(wrong)).toBe("errors.accountPurpose");
 
       const result = await ws.contributor.json<ImportResult>(
         "POST",
-        "/expenses/imports",
+        "/imports",
         form({
           file: sparkasse(...ROWS),
           ...fields,
-          purposes: JSON.stringify({ [key]: "etf" }),
+          rows: JSON.stringify({ [key]: { otherPurpose: "etf" } }),
         }),
         201,
       );
@@ -1163,12 +1421,11 @@ describe("duplicates", () => {
         await ws.contributor.json<unknown[]>("GET", "/etf/transactions"),
       ).toHaveLength(1);
       // Imported once, it needs no choice again.
-      const later = await ws.contributor.json<ImportPreview>(
-        "POST",
-        "/expenses/imports/preview",
-        form({ file: sparkasse(...ROWS), accountId: bank.id }),
-      );
-      expect(later.choices).toEqual([]);
+      const later = await previewOf(ws.contributor, {
+        file: sparkasse(...ROWS),
+        ...fields,
+      });
+      expect(later.rows).toEqual([]);
     });
 
     test("a transfer looks like one added by hand", async () => {
@@ -1197,15 +1454,14 @@ describe("duplicates", () => {
         },
         201,
       );
-      const preview = await ws.contributor.json<ImportPreview>(
-        "POST",
-        "/expenses/imports/preview",
-        form({ file: sparkasse(ROWS[1]!), accountId: bank.id }),
-      );
-      expect(preview.suspects).toEqual([
+      const preview = await previewOf(ws.contributor, {
+        file: sparkasse(ROWS[1]!),
+        accountId: bank.id,
+      });
+      expect(suspectsOf(preview)).toEqual([
         expect.objectContaining({
           date: "2026-12-01",
-          transfer: true,
+          toldAccountId: tr.id,
           matches: [expect.objectContaining({ note: "By hand" })],
         }),
       ]);
@@ -1226,27 +1482,30 @@ describe("duplicates", () => {
         201,
       );
       // Revolut's statement first: the top-up comes from Sparkasse.
+      const topUp = {
+        file: statement(
+          "Topup,Current,2026-12-05 19:02:00,2026-12-05 19:02:05,Top-up by *8669,100,0,EUR,COMPLETED,100",
+        ),
+        accountId: revolut.id,
+      };
       await ws.contributor.json<ImportResult>(
         "POST",
-        "/expenses/imports",
+        "/imports",
         form({
-          file: statement(
-            "Topup,Current,2026-12-05 19:02:00,2026-12-05 19:02:05,Top-up by *8669,100,0,EUR,COMPLETED,100",
-          ),
-          accountId: revolut.id,
-          transferAccountId: bank.id,
-          groupId: ws.g1.id,
+          ...topUp,
+          rows: decideFor(await previewOf(ws.contributor, topUp), {
+            otherAccountId: bank.id,
+          }),
         }),
         201,
       );
 
-      const preview = await ws.contributor.json<ImportPreview>(
-        "POST",
-        "/expenses/imports/preview",
-        form({ file: sparkasse(ROWS[0]!), accountId: bank.id }),
-      );
-      expect(preview.suspects).toMatchObject([
-        { date: "2026-12-05", amountCents: 10000, transfer: true },
+      const preview = await previewOf(ws.contributor, {
+        file: sparkasse(ROWS[0]!),
+        accountId: bank.id,
+      });
+      expect(suspectsOf(preview)).toMatchObject([
+        { date: "2026-12-05", amountCents: 10000, toldAccountId: revolut.id },
       ]);
     });
 
@@ -1271,11 +1530,10 @@ describe("duplicates", () => {
 
       const res = await ws.contributor.request(
         "POST",
-        "/expenses/imports",
+        "/imports",
         form({
           file: sparkasse(ROWS[0]!),
           accountId: bank.id,
-          groupId: ws.g1.id,
         }),
       );
       expect(res.status).toBe(400);
@@ -1384,25 +1642,23 @@ describe("balances follow the bank", () => {
         "Umsatz vorgemerkt",
       ),
     ];
-    const preview = await ws.contributor.json<ImportPreview>(
-      "POST",
-      "/expenses/imports/preview",
-      form({ file: sparkasse(...rows), accountId: bank.id }),
-    );
-    expect(preview.transfers).toBe(4);
-    expect(preview.suspects.map((s) => s.date)).toEqual(["2026-11-20"]);
-    const plan = preview.choices.find((c) => c.date === "2026-11-12")!;
-    expect(plan.accountId).toBe(broker.id);
+    const preview = await previewOf(ws.contributor, {
+      file: sparkasse(...rows),
+      accountId: bank.id,
+    });
+    expect(preview.rows.filter((r) => r.toldAccountId)).toHaveLength(4);
+    expect(suspectsOf(preview).map((s) => s.date)).toEqual(["2026-11-20"]);
+    const plan = preview.rows.find((r) => r.date === "2026-11-12")!;
+    expect(plan.toldAccountId).toBe(broker.id);
 
     expect(
       await ws.contributor.json<ImportResult>(
         "POST",
-        "/expenses/imports",
+        "/imports",
         form({
           file: sparkasse(...rows),
           accountId: bank.id,
-          groupId: ws.g1.id,
-          purposes: JSON.stringify({ [plan.key]: "etf" }),
+          rows: JSON.stringify({ [plan.key]: { otherPurpose: "etf" } }),
         }),
         201,
       ),
@@ -1415,16 +1671,24 @@ describe("balances follow the bank", () => {
       "Topup,Current,2026-11-05 19:02:10,2026-11-05 19:02:30,Open banking top-up,50.00,0.00,EUR,COMPLETED,141.23",
       "Topup,Current,2026-11-11 03:05:56,2026-11-11 03:05:57,Payment from ACME GMBH,259.00,0.00,EUR,COMPLETED,400.23",
     ];
+    const revolutFields = {
+      file: statement(...revolutRows),
+      accountId: revolut.id,
+    };
+    const revolutPreview = await previewOf(ws.contributor, revolutFields);
+    // The top-up finds Sparkasse's transfer without its account being picked.
+    expect(revolutPreview.rows.map((r) => [r.topUp, r.matches.length])).toEqual(
+      [
+        [false, 0],
+        [true, 1],
+        [false, 0],
+      ],
+    );
     expect(
       await ws.contributor.json<ImportResult>(
         "POST",
-        "/expenses/imports",
-        form({
-          file: statement(...revolutRows),
-          accountId: revolut.id,
-          transferAccountId: bank.id,
-          groupId: ws.g1.id,
-        }),
+        "/imports",
+        form(revolutFields),
         201,
       ),
     ).toMatchObject({ added: 2, transfers: 0, duplicates: 1 });

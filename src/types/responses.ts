@@ -345,55 +345,44 @@ export type Place = {
 /** A bank statement layout the backend can read, e.g. Revolut's CSV export. */
 export type ImportFormat = "revolut" | "sparkasse";
 
-/** What a statement holds, before it is imported. */
+/** What a statement holds, before it is imported into its account. */
 export type ImportPreview = {
   /** The layout its columns match; `null` when none does (nothing can be imported). */
   format: ImportFormat | null;
   /** The statement's column names, as in its first line. */
   columns: string[];
-  /** Rows that become entries or transfers. */
-  rows: number;
-  /**
-   * Of `rows`, those that become transfers: rows to or from the IBAN of one
-   * of the workspace's accounts, and top-ups from another account of the
-   * household.
-   */
-  transfers: number;
-  /** Of `rows`, those not completed at the bank yet: imported as pending, a later statement fills them in. */
-  pending: number;
-  /** Whether there are top-ups, whose account (`transferAccountId`) the import needs. */
-  topUps: boolean;
-  /**
-   * New transfer rows to or from an account with several purposes: the
-   * import needs to be told which one each is of (`purposes`), e.g. the
-   * deposit or ETFs. Oldest first.
-   */
-  choices: ImportChoice[];
-  /** Rows that never become entries (e.g. declined, or zero). */
+  /** Rows that never become transactions (e.g. declined, or zero). */
   skipped: number;
-  /** Of `rows`, those imported before, when an account was given; they are left out. */
+  /** Rows imported before (into any account of the workspace): left out. */
   duplicates: number;
   /**
-   * Of the other rows, those that look like records already there (added by
-   * hand, or by another statement): same day, kind, place and amount, or for
-   * transfers the same day, amount and accounts. The user says which are
-   * separate payments (`keep` of the import); the rest are left out. Only
-   * when an account was given (for transfers, also `transferAccountId`).
+   * The purposes of the account the rows may be of (its crypto aside, which
+   * only Revolut X rows reach). More than one: each row needs one picked
+   * (`ImportDecision.ownPurpose`).
    */
-  suspects: ImportSuspect[];
-  /** The currencies of `rows`; an account in another one cannot take them. */
+  ownPurposes: AccountPurpose[];
+  /** The rest of the rows, oldest first. */
+  rows: ImportRow[];
+  /** The currencies of the rows; an account in another one cannot take them. */
   currencies: CurrencyCode[];
-  /** First and last day of `rows`, `YYYY-MM-DD`; `null` without rows. */
+  /** First and last day of the rows, `YYYY-MM-DD`; `null` without rows. */
   from: string | null;
   till: string | null;
 };
 
-/** A transfer row whose other account has several purposes; see `ImportPreview.choices`. */
-export type ImportChoice = {
-  /** The row's fingerprint; the key of its purpose in `purposes`. */
+/** What a row still needs decided before it can be imported (see `ImportRow.needs`). */
+export type ImportNeed = "otherAccount" | "otherPurpose" | "ownPurpose";
+
+/**
+ * A new statement row, as it would be imported with the decisions sent so
+ * far: income or an expense at its place, or a transfer with another
+ * account of the household.
+ */
+export type ImportRow = {
+  /** The row's fingerprint: the key of its decision (`ImportDecision`). */
   key: string;
   date: string;
-  /** income: money came from the other account; expense: it went there. */
+  /** income: money came into the account; expense: it left. */
   kind: CategoryKind;
   amountCents: number;
   currency: CurrencyCode;
@@ -401,9 +390,59 @@ export type ImportChoice = {
   place: string;
   /** The statement's own text about the row (e.g. the payment reference); "" when none. */
   details: string;
-  /** The other account, and the purposes to pick from. */
-  accountId: string;
-  purposes: AccountPurpose[];
+  /** Not completed at the bank yet: imported as pending, a later statement fills it in. */
+  pending: boolean;
+  /**
+   * The other account the statement names, so the row is a transfer with
+   * it, with no choice: one of the workspace's accounts by its IBAN (or debit
+   * IBAN), or the account's own crypto (Revolut X). `null` when it names none.
+   */
+  toldAccountId: string | null;
+  /**
+   * Whether the statement says the money moved between the household's own
+   * accounts without saying which (a top-up): its other account needs
+   * picking, or `null` to make it income or an expense after all.
+   */
+  topUp: boolean;
+  /** The other account as told or decided; `null`: none (income or an expense), or not picked yet. */
+  otherAccountId: string | null;
+  /** The purposes of the other account to pick from (`otherPurpose`); empty without one. */
+  otherPurposes: AccountPurpose[];
+  /** What still needs deciding; empty when the row can be imported as it is. */
+  needs: ImportNeed[];
+  /**
+   * Records already there it looks like (added by hand, or by another
+   * statement): for income and expenses the same day, kind, place and amount,
+   * for transfers the same day, amount and accounts (any account on a side
+   * not picked yet). Unless kept (`ImportDecision.keep`), the row is left out
+   * and fills in what it knows into one of them; then it needs no decisions.
+   */
+  matches: ImportMatch[];
+};
+
+/**
+ * What the user decided about one row, sent per row key as JSON in the
+ * import's (and preview's) `rows` field. Everything is optional; a row
+ * imported without what it needs answers 400 with an issue at
+ * `rows.<key>.<field>`.
+ */
+export type ImportDecision = {
+  /** Admins: the non-admin user the row goes under (required). Ignored for everyone else. */
+  userId?: string;
+  /** The group the money belongs to; may be left out when its user has one group. */
+  groupId?: string;
+  /**
+   * The other account of a row the statement names none for: one of the
+   * workspace's accounts makes it a transfer with it; `null` makes it income
+   * or an expense. Required for top-ups; ignored when the statement names one.
+   */
+  otherAccountId?: string | null;
+  /** The other account's purpose, when it has several. */
+  otherPurpose?: AccountPurpose;
+  /** The import's account's purpose, when it has several (`ImportPreview.ownPurposes`). */
+  ownPurpose?: AccountPurpose;
+  /** Import the row even though it looks like a record already there. */
+  keep?: boolean;
 };
 
 /** An existing record an imported row looks like. */
@@ -433,38 +472,21 @@ export type RecordsDeleted = {
   cryptoTransactions: number;
 };
 
-/** A statement row that may already be there (see `ImportPreview.suspects`). */
-export type ImportSuspect = {
-  /** The row's fingerprint; send it in `keep` to import the row anyway. */
-  key: string;
-  date: string;
-  kind: CategoryKind;
-  amountCents: number;
-  currency: CurrencyCode;
-  /** "" when the row does not say. */
-  place: string;
-  /** Whether it becomes a transfer. */
-  transfer: boolean;
-  /** The records it looks like; at least one. */
-  matches: ImportMatch[];
-};
-
 /** What an import did. */
 export type ImportResult = {
   format: ImportFormat;
-  /** New entries. */
+  /** New income and expenses. */
   added: number;
   /** New transfers. */
   transfers: number;
   /** Pending records completed from rows left out as their duplicates. */
   updated: number;
   /**
-   * Rows left out as duplicates: imported before (into the account, or as
-   * transfers into the workspace), or looking like a record already there and
-   * not kept.
+   * Rows left out as duplicates: imported before, or looking like a record
+   * already there and not kept.
    */
   duplicates: number;
-  /** Rows that never become entries. */
+  /** Rows that never become transactions. */
   skipped: number;
   /** Of `added`, those whose place suggests no category yet. */
   uncategorized: number;

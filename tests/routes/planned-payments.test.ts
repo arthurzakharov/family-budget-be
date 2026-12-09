@@ -115,6 +115,26 @@ describe("planned payments", () => {
     ]);
   });
 
+  test("planned income comes into its account", async () => {
+    const ws = await setupWorkspace(db);
+    await ws.contributor.json(
+      "POST",
+      "/expenses/planned",
+      payment(ws, ws.g1.id, { categoryId: "salary", startDate: "2026-03-01" }),
+      201,
+    );
+
+    expect(await ws.contributor.json("GET", "/transactions")).toEqual([
+      expect.objectContaining({
+        kind: "income",
+        categoryId: "salary",
+        fromAccountId: null,
+        toAccountId: ws.cash.id,
+        toPurpose: "current",
+      }),
+    ]);
+  });
+
   test("changes reach only the payments still to come", async () => {
     const ws = await setupWorkspace(db);
     const created = await ws.contributor.json<PlannedPayment>(

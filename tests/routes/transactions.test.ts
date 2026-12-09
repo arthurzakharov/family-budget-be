@@ -169,6 +169,13 @@ describe("income and expenses", () => {
       categoryId: "groceries",
       userId: ws.users.contributor.id,
     });
+    // Vera is not in g2: her records there would be hidden from her.
+    const elsewhere = await ws.admin.request(
+      "PUT",
+      `/transactions/${created.id}`,
+      entry(ws, ws.g2.id, { userId: ws.users.contributor.id }),
+    );
+    expect(await codeOf(elsewhere)).toBe("errors.userGroup");
   });
 
   test("an entry's time is exact when given, and kept unless its day or time change", async () => {
