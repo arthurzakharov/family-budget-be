@@ -1,0 +1,2 @@
+ALTER TABLE "etf_allocations" ADD COLUMN "percent" numeric(12, 9);--> statement-breakpoint
+ALTER TABLE "etf_allocations" ADD CONSTRAINT "etf_allocations_percent_range" CHECK ("etf_allocations"."percent" IS NULL OR ("etf_allocations"."percent" > 0 AND "etf_allocations"."percent" <= 100));

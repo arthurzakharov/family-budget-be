@@ -619,6 +619,11 @@ export const etfAllocations = pgTable(
     amountCents: integer().notNull(),
     /** Fund units bought or sold, positive; `null` when not entered (the part is then not valued). */
     units: numeric({ precision: 38, scale: 18, mode: "number" }),
+    /**
+     * The share of the transfer the part was typed as, in percent (above 0, at
+     * most 100); `null` when typed as an amount. `amountCents` is what counts.
+     */
+    percent: numeric({ precision: 12, scale: 9, mode: "number" }),
   },
   (table) => [
     primaryKey({ columns: [table.transferId, table.etfId] }),
@@ -629,6 +634,10 @@ export const etfAllocations = pgTable(
     check(
       "etf_allocations_amount_cents_positive",
       sql`${table.amountCents} > 0`,
+    ),
+    check(
+      "etf_allocations_percent_range",
+      sql`${table.percent} IS NULL OR (${table.percent} > 0 AND ${table.percent} <= 100)`,
     ),
     index("etf_allocations_etf_id_idx").on(table.etfId),
   ],

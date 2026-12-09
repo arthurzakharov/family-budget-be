@@ -42,6 +42,14 @@ const splitSchema = z.object({
         .nullable()
         .optional()
         .transform((value) => value ?? null),
+      /** The share it was typed as, so it opens as a share again; leave out for an amount. */
+      percent: z
+        .number({ error: "errors.etfPercent" })
+        .positive({ error: "errors.etfPercent" })
+        .max(100, { error: "errors.etfPercent" })
+        .nullable()
+        .optional()
+        .transform((value) => value ?? null),
     }),
     { error: "errors.etf" },
   ),
@@ -201,6 +209,7 @@ export function createEtfRoutes({ db, quotes, now }: EtfRoutesParams) {
     etfId: etfAllocations.etfId,
     amountCents: etfAllocations.amountCents,
     units: etfAllocations.units,
+    percent: etfAllocations.percent,
   };
 
   return (

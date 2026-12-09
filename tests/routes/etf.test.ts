@@ -137,19 +137,34 @@ describe("ETF splits", () => {
     const saved = await ws.contributor.json<EtfAllocation[]>("PUT", url, {
       parts: [
         { etfId: world.id, amountCents: 7000, units: 0.5486 },
-        { etfId: em.id, amountCents: 2500 },
+        // Typed as a share: it keeps it, to open as one again.
+        { etfId: em.id, amountCents: 2500, percent: 25 },
       ],
     });
-    // Parts without units are kept without them.
+    // Parts without units are kept without them; amounts have no share.
     expect(saved.toSorted((a, b) => b.amountCents - a.amountCents)).toEqual([
       {
         transferId: moved.id,
         etfId: world.id,
         amountCents: 7000,
         units: 0.5486,
+        percent: null,
       },
-      { transferId: moved.id, etfId: em.id, amountCents: 2500, units: null },
+      {
+        transferId: moved.id,
+        etfId: em.id,
+        amountCents: 2500,
+        units: null,
+        percent: 25,
+      },
     ]);
+    for (const percent of [0, -1, 100.5, "25"]) {
+      expect(
+        await codeOf(
+          await split([{ etfId: world.id, amountCents: 100, percent }]),
+        ),
+      ).toBe("errors.etfPercent");
+    }
     expect(
       await codeOf(
         await split([{ etfId: world.id, amountCents: 100, units: 0 }]),
