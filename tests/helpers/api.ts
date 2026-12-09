@@ -2,7 +2,13 @@ import type { CoinPriceMap, PriceSource, RateMap } from "@/api/coingecko";
 import type { FundPrice, QuoteSource } from "@/api/yahoo";
 import { createApp } from "@/app";
 import type { Db } from "@/db/client";
-import type { Account, AuthStatus, Group, PublicUser } from "@/types/responses";
+import type {
+  Account,
+  AccountPurpose,
+  AuthStatus,
+  Group,
+  PublicUser,
+} from "@/types/responses";
 import { createTestLog } from "@tests/helpers/log";
 
 export const TODAY = "2026-03-15";
@@ -262,12 +268,12 @@ export async function setupWorkspace(
 export function sides(
   kind: "expense" | "income",
   accountId: string,
-  purpose = "current",
+  purpose: AccountPurpose = "current",
 ): {
   fromAccountId: string | null;
-  fromPurpose: string | null;
+  fromPurpose: AccountPurpose | null;
   toAccountId: string | null;
-  toPurpose: string | null;
+  toPurpose: AccountPurpose | null;
 } {
   return kind === "expense"
     ? {

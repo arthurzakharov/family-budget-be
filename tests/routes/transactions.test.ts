@@ -94,7 +94,6 @@ describe("income and expenses", () => {
       note: "Dentist",
       placeId: null,
       plannedPaymentId: null,
-      needsConfirmation: false,
       // No time given: noon of the day, for both moments.
       startedAt: "2026-01-01 12:00:00",
       completedAt: "2026-01-01 12:00:00",

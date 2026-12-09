@@ -232,6 +232,20 @@
       "when": 1796833995522,
       "tag": "0032_wealth_parts",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796836965554,
+      "tag": "0033_planned_sides",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796836984638,
+      "tag": "0034_drop_planned_entries",
+      "breakpoints": true
     }
   ]
 }

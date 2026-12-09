@@ -1,8 +1,13 @@
 import { Hono } from "hono";
-import { eq, sum } from "drizzle-orm";
+import { and, eq, ne, sum } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import { accountPurpose, etfAllocations, transactions } from "@/db/schema";
+import {
+  accountPurpose,
+  etfAllocations,
+  plannedPayments,
+  transactions,
+} from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
 import { assertUsableCategory } from "@/lib/categories";
@@ -10,7 +15,12 @@ import { recordCurrency } from "@/lib/currencies";
 import { momentOf } from "@/lib/dates";
 import { findLikeEntries } from "@/lib/lookalikes";
 import { placeIdFor, rememberCategory } from "@/lib/places";
-import { makeDueEntries } from "@/lib/planned-payments";
+import {
+  linkMatching,
+  planMatcher,
+  sameTemplate,
+} from "@/lib/planned-payments";
+import { INTERVAL_MONTHS } from "@/lib/schedule";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import * as Schemas from "@/lib/schemas";
 import type { CurrentUser } from "@/lib/sessions";
@@ -21,6 +31,7 @@ import type {
   AccountPurpose,
   Category,
   CurrencyCode,
+  IntervalMonths,
   Transaction,
   TransactionKind,
 } from "@/types/responses";
@@ -84,6 +95,20 @@ const transactionSchema = z
      * amount is there already (see POST). Ignored when editing.
      */
     allowDuplicate: z.boolean({ error: "errors.allowDuplicate" }).optional(),
+    /**
+     * Marks it as a planned payment repeating every so many months (see
+     * `PlannedPayment`): one with its template is linked (and repeats so),
+     * or else one is made from it; `null` unmarks it (when editing), and its
+     * planned payment goes when no transaction is left linked to it. Left
+     * out when editing: stays as it is. When adding without a number, it is
+     * linked to a planned payment it matches, if any.
+     */
+    plannedInterval: z
+      .union(
+        INTERVAL_MONTHS.map((months) => z.literal(months)),
+        { error: "errors.interval" },
+      )
+      .nullish(),
   })
   .transform((t, ctx) => {
     const fromPurpose = withPurpose(
@@ -124,8 +149,6 @@ const transactionSchema = z
 
 type TransactionBody = z.output<typeof transactionSchema>;
 
-const confirmSchema = z.object({ amountCents: Schemas.amountCents });
-
 export const transactionColumns = {
   id: transactions.id,
   userId: transactions.userId,
@@ -142,7 +165,6 @@ export const transactionColumns = {
   categoryId: transactions.categoryId,
   placeId: transactions.placeId,
   plannedPaymentId: transactions.plannedPaymentId,
-  needsConfirmation: transactions.needsConfirmation,
   startedAt: transactions.startedAt,
   completedAt: transactions.completedAt,
   hasTime: transactions.hasTime,
@@ -162,8 +184,6 @@ const NOT_FOUND = "errors.recordNotFound";
 
 type TransactionRoutesParams = {
   db: Db;
-  /** Today as `YYYY-MM-DD`: planned payments due by then become transactions. */
-  today: () => string;
 };
 
 /**
@@ -172,13 +192,10 @@ type TransactionRoutesParams = {
  * a non-viewer; both only within the user's groups. Adding income or an
  * expense that looks like one already there (same day, kind, place, amount)
  * answers 409 `errors.duplicateEntry` unless `allowDuplicate` says it is a
- * separate payment. Planned payments that have come due become transactions
- * before they are read.
+ * separate payment. Each may be marked as a planned payment's occurrence
+ * (`plannedInterval`).
  */
-export function createTransactionRoutes({
-  db,
-  today,
-}: TransactionRoutesParams) {
+export function createTransactionRoutes({ db }: TransactionRoutesParams) {
   /**
    * Throws unless the group, the sides' accounts and purposes and (for
    * income and expenses) the category are usable. When editing, the
@@ -233,6 +250,7 @@ export function createTransactionRoutes({
     place: _place,
     userId: _userId,
     allowDuplicate: _allowDuplicate,
+    plannedInterval: _plannedInterval,
     currency: _currency,
     categoryId: _categoryId,
     ...rest
@@ -266,122 +284,206 @@ export function createTransactionRoutes({
     }
   }
 
+  /**
+   * Marks `saved` as a planned payment's occurrence repeating every
+   * `interval` months, or (`null`) unmarks it; `undefined` changes nothing.
+   * Answers with it as it is now.
+   */
+  async function setPlanned(
+    user: CurrentUser,
+    saved: Transaction,
+    interval: IntervalMonths | null | undefined,
+  ): Promise<Transaction> {
+    if (interval === undefined) return saved;
+    const planId = saved.plannedPaymentId;
+    if (interval === null) {
+      if (planId === null) return saved;
+      await db
+        .update(transactions)
+        .set({ plannedPaymentId: null })
+        .where(eq(transactions.id, saved.id));
+      const [left] = await db
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(eq(transactions.plannedPaymentId, planId))
+        .limit(1);
+      if (!left) {
+        await db.delete(plannedPayments).where(eq(plannedPayments.id, planId));
+      }
+      return { ...saved, plannedPaymentId: null };
+    }
+    if (planId !== null) {
+      await db
+        .update(plannedPayments)
+        .set({ intervalMonths: interval })
+        .where(eq(plannedPayments.id, planId));
+      return saved;
+    }
+    const plans = await db
+      .select()
+      .from(plannedPayments)
+      .where(eq(plannedPayments.workspaceId, user.workspaceId));
+    const found = plans.find((p) => sameTemplate(p, saved));
+    let id: string;
+    if (found) {
+      id = found.id;
+      await db
+        .update(plannedPayments)
+        .set({ intervalMonths: interval })
+        .where(eq(plannedPayments.id, id));
+    } else {
+      const [made] = await db
+        .insert(plannedPayments)
+        .values({
+          workspaceId: user.workspaceId,
+          userId: saved.userId,
+          groupId: saved.groupId,
+          fromAccountId: saved.fromAccountId,
+          fromPurpose: saved.fromPurpose,
+          toAccountId: saved.toAccountId,
+          toPurpose: saved.toPurpose,
+          placeId: saved.placeId,
+          categoryId: saved.categoryId,
+          amountCents: saved.amountCents,
+          currency: saved.currency,
+          note: saved.note,
+          startDate: saved.date,
+          intervalMonths: interval,
+        })
+        .returning({ id: plannedPayments.id });
+      id = made!.id;
+    }
+    // One occurrence a day: a day another transaction of it has already keeps that one.
+    const [sameDay] = await db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.plannedPaymentId, id),
+          eq(transactions.date, saved.date),
+          ne(transactions.id, saved.id),
+        ),
+      );
+    if (!sameDay) {
+      await db
+        .update(transactions)
+        .set({ plannedPaymentId: id })
+        .where(eq(transactions.id, saved.id));
+    }
+    await linkMatching(db, user.workspaceId, id);
+    return findTransaction(user, saved.id);
+  }
+
   const reader = requireUser(db);
   const editor = requireUser(db, { edit: true });
 
-  return (
-    new Hono<AppEnv>()
-      .get("/transactions", reader, async (c) => {
-        await makeDueEntries(db, c.var.user.workspaceId, today());
-        return c.json<Transaction[]>(
-          await db
-            .select(transactionColumns)
-            .from(transactions)
-            .where(visibleTo(transactions, c.var.user))
-            .orderBy(transactions.date, transactions.createdAt),
-        );
-      })
-      .post(
-        "/transactions",
-        editor,
-        validate("json", transactionSchema),
-        async (c) => {
-          const body = c.req.valid("json");
-          const user = c.var.user;
-          const { currency, category } = await resolve(user, body);
-          if (category && !body.allowDuplicate) {
-            const [matches] = await findLikeEntries(db, user, [
-              {
-                date: body.date,
-                kind: category.kind,
-                amountCents: body.amountCents,
-                currency,
-                place: body.place,
-              },
-            ]);
-            if (matches!.length > 0) {
-              throw new ApiError(409, "errors.duplicateEntry");
-            }
+  return new Hono<AppEnv>()
+    .get("/transactions", reader, async (c) => {
+      return c.json<Transaction[]>(
+        await db
+          .select(transactionColumns)
+          .from(transactions)
+          .where(visibleTo(transactions, c.var.user))
+          .orderBy(transactions.date, transactions.createdAt),
+      );
+    })
+    .post(
+      "/transactions",
+      editor,
+      validate("json", transactionSchema),
+      async (c) => {
+        const body = c.req.valid("json");
+        const user = c.var.user;
+        const { currency, category } = await resolve(user, body);
+        if (category && !body.allowDuplicate) {
+          const [matches] = await findLikeEntries(db, user, [
+            {
+              date: body.date,
+              kind: category.kind,
+              amountCents: body.amountCents,
+              currency,
+              place: body.place,
+            },
+          ]);
+          if (matches!.length > 0) {
+            throw new ApiError(409, "errors.duplicateEntry");
           }
-          const owner =
-            (await chosenUserId(db, user, body.userId, body.groupId)) ??
-            user.id;
-          const placeId = await resolvePlace(user, body, category);
-          const [created] = await db
-            .insert(transactions)
-            .values({
-              ...stored(body),
-              ...handMoments(body.date, body.time ?? null),
-              currency,
-              categoryId: category?.id ?? null,
-              placeId,
-              workspaceId: user.workspaceId,
-              userId: owner,
-            })
-            .returning(transactionColumns);
-          return c.json<Transaction>(created!, 201);
-        },
-      )
-      .put(
-        "/transactions/:id",
-        editor,
-        validate("json", transactionSchema),
-        async (c) => {
-          const body = c.req.valid("json");
-          const user = c.var.user;
-          const existing = await findTransaction(user, c.req.param("id"));
-          const { currency, category } = await resolve(user, body, existing);
-          // Keeps the user unless the admin picked another one.
-          const owner = await chosenUserId(db, user, body.userId, body.groupId);
-          await keepEtfSplit(existing.id, body);
-          const placeId = await resolvePlace(user, body, category);
-          // The form shows a transaction's day and (when exact) the time it was
-          // completed. Unless those changed, it keeps its moments, so an
-          // imported one keeps both of its own.
-          const time = body.time ?? null;
-          const shownTime = existing.hasTime
-            ? existing.completedAt.slice(11, 16)
-            : null;
-          const moved = body.date !== existing.date || time !== shownTime;
-          // Saving confirms the amount.
-          const [updated] = await db
-            .update(transactions)
-            .set({
-              ...stored(body),
-              ...(moved && handMoments(body.date, time)),
-              currency,
-              categoryId: category?.id ?? null,
-              placeId,
-              needsConfirmation: false,
-              ...(owner && { userId: owner }),
-            })
-            .where(eq(transactions.id, existing.id))
-            .returning(transactionColumns);
-          return c.json<Transaction>(updated!);
-        },
-      )
-      // Confirms (or corrects) the amount of a transaction a planned payment made.
-      .put(
-        "/transactions/:id/confirm",
-        editor,
-        validate("json", confirmSchema),
-        async (c) => {
-          const existing = await findTransaction(c.var.user, c.req.param("id"));
-          const [updated] = await db
-            .update(transactions)
-            .set({
-              amountCents: c.req.valid("json").amountCents,
-              needsConfirmation: false,
-            })
-            .where(eq(transactions.id, existing.id))
-            .returning(transactionColumns);
-          return c.json<Transaction>(updated!);
-        },
-      )
-      .delete("/transactions/:id", editor, async (c) => {
-        const existing = await findTransaction(c.var.user, c.req.param("id"));
-        await db.delete(transactions).where(eq(transactions.id, existing.id));
-        return c.body(null, 204);
-      })
-  );
+        }
+        const owner =
+          (await chosenUserId(db, user, body.userId, body.groupId)) ?? user.id;
+        const placeId = await resolvePlace(user, body, category);
+        // Unless marked, an occurrence of a planned payment it matches.
+        const plannedPaymentId =
+          typeof body.plannedInterval === "number"
+            ? null
+            : (await planMatcher(db, user.workspaceId))({
+                ...stored(body),
+                date: body.date,
+                placeId,
+                currency,
+              });
+        const [created] = await db
+          .insert(transactions)
+          .values({
+            ...stored(body),
+            ...handMoments(body.date, body.time ?? null),
+            currency,
+            categoryId: category?.id ?? null,
+            placeId,
+            plannedPaymentId,
+            workspaceId: user.workspaceId,
+            userId: owner,
+          })
+          .returning(transactionColumns);
+        const saved = await setPlanned(
+          user,
+          created!,
+          body.plannedInterval ?? undefined,
+        );
+        return c.json<Transaction>(saved, 201);
+      },
+    )
+    .put(
+      "/transactions/:id",
+      editor,
+      validate("json", transactionSchema),
+      async (c) => {
+        const body = c.req.valid("json");
+        const user = c.var.user;
+        const existing = await findTransaction(user, c.req.param("id"));
+        const { currency, category } = await resolve(user, body, existing);
+        // Keeps the user unless the admin picked another one.
+        const owner = await chosenUserId(db, user, body.userId, body.groupId);
+        await keepEtfSplit(existing.id, body);
+        const placeId = await resolvePlace(user, body, category);
+        // The form shows a transaction's day and (when exact) the time it was
+        // completed. Unless those changed, it keeps its moments, so an
+        // imported one keeps both of its own.
+        const time = body.time ?? null;
+        const shownTime = existing.hasTime
+          ? existing.completedAt.slice(11, 16)
+          : null;
+        const moved = body.date !== existing.date || time !== shownTime;
+        const [updated] = await db
+          .update(transactions)
+          .set({
+            ...stored(body),
+            ...(moved && handMoments(body.date, time)),
+            currency,
+            categoryId: category?.id ?? null,
+            placeId,
+            ...(owner && { userId: owner }),
+          })
+          .where(eq(transactions.id, existing.id))
+          .returning(transactionColumns);
+        return c.json<Transaction>(
+          await setPlanned(user, updated!, body.plannedInterval),
+        );
+      },
+    )
+    .delete("/transactions/:id", editor, async (c) => {
+      const existing = await findTransaction(c.var.user, c.req.param("id"));
+      await db.delete(transactions).where(eq(transactions.id, existing.id));
+      return c.body(null, 204);
+    });
 }

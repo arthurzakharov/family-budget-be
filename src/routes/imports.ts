@@ -12,6 +12,7 @@ import {
   findPendingTransfers,
 } from "@/lib/lookalikes";
 import { fillUncategorized, placeIdFor } from "@/lib/places";
+import { planMatcher } from "@/lib/planned-payments";
 import * as Schemas from "@/lib/schemas";
 import { listWorkspaceUsers, type CurrentUser } from "@/lib/sessions";
 import {
@@ -545,6 +546,8 @@ export function createImportRoutes(db: Db) {
         }
       }
 
+      // Rows that are a planned payment's occurrence (see `PlannedPayment`) link to it.
+      const planOf = await planMatcher(db, user.workspaceId);
       const { added, completed } = await db.transaction(async (tx) => {
         // A left-out row is a record already there, and fills in what it
         // knows. One that completes a pending record gives it its day,
@@ -582,26 +585,45 @@ export function createImportRoutes(db: Db) {
             : await tx
                 .insert(transactions)
                 .values(
-                  owned.map(({ row: r, userId, groupId }) => ({
-                    workspaceId: user.workspaceId,
-                    userId,
-                    groupId,
-                    date: r.date,
-                    ...sidesOf(r, account),
-                    amountCents: r.amountCents,
-                    currency: account.currency,
-                    categoryId: null,
-                    placeId:
+                  owned.map(({ row: r, userId, groupId }) => {
+                    const sides = sidesOf(r, account);
+                    const placeId =
                       r.other === null
                         ? placeIds.get(r.place.toLowerCase())!
-                        : null,
-                    importKey: r.key,
-                    pending: r.pending,
-                    ...rowMoments(r),
-                  })),
+                        : null;
+                    const money = {
+                      placeId,
+                      amountCents: r.amountCents,
+                      currency: account.currency,
+                    };
+                    return {
+                      workspaceId: user.workspaceId,
+                      userId,
+                      groupId,
+                      date: r.date,
+                      ...sides,
+                      ...money,
+                      categoryId: null,
+                      plannedPaymentId: planOf({
+                        fromAccountId: sides.fromAccountId ?? null,
+                        fromPurpose: sides.fromPurpose ?? null,
+                        toAccountId: sides.toAccountId ?? null,
+                        toPurpose: sides.toPurpose ?? null,
+                        ...money,
+                        date: r.date,
+                      }),
+                      importKey: r.key,
+                      pending: r.pending,
+                      ...rowMoments(r),
+                    };
+                  }),
                 )
                 .onConflictDoNothing()
-                .returning({ id: transactions.id, kind: transactions.kind });
+                .returning({
+                  id: transactions.id,
+                  kind: transactions.kind,
+                  plannedPaymentId: transactions.plannedPaymentId,
+                });
         return { added, completed };
       });
 
@@ -633,6 +655,7 @@ export function createImportRoutes(db: Db) {
           duplicates: statement.rows.length - added.length - completed.size,
           skipped: statement.skipped,
           uncategorized: uncategorized.length,
+          planned: added.filter((t) => t.plannedPaymentId !== null).length,
         },
         201,
       );

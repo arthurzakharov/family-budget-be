@@ -1,277 +1,345 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
 import type {
-  Account,
   ErrorResponse,
-  Transaction,
+  ImportResult,
   PlannedPayment,
   SavingsGoal,
+  Transaction,
   UpcomingPayment,
 } from "@/types/responses";
-import { setupWorkspace } from "@tests/helpers/api";
+import { type Browser, setupWorkspace, sides } from "@tests/helpers/api";
 import { createTestDb } from "@tests/helpers/db";
-
-// Today in tests is 2026-03-15 (see TODAY in the helpers).
 
 let db: Db;
 beforeAll(async () => {
   db = await createTestDb();
 });
 
+type Ws = Awaited<ReturnType<typeof setupWorkspace>>;
+
 const codeOf = async (res: Response): Promise<string | undefined> =>
   ((await res.json()) as ErrorResponse).code;
 
-const payment = (
-  ws: { cash: Account },
-  groupId: string,
-  over: object = {},
-) => ({
-  groupId,
-  categoryId: "housing",
-  amountCents: 90000,
-  fixedAmount: true,
-  source: "cash",
-  accountId: ws.cash.id,
-  note: "Rent",
-  startDate: "2026-01-31",
-  intervalMonths: 1,
+/** The kindergarten fee: an expense from cash at "Kita", 250 €. */
+const fee = (ws: Ws, date: string, over: object = {}) => ({
+  groupId: ws.g1.id,
+  categoryId: "kids",
+  date,
+  amountCents: 25000,
+  place: "Kita",
+  allowDuplicate: true,
+  ...sides("expense", ws.cash.id),
   ...over,
 });
 
-describe("planned payments", () => {
-  test("payments due by today become entries, once", async () => {
-    const ws = await setupWorkspace(db);
+const add = (who: Browser, body: object) =>
+  who.json<Transaction>("POST", "/transactions", body, 201);
 
-    const created = await ws.contributor.json<PlannedPayment>(
-      "POST",
-      "/expenses/planned",
-      payment(ws, ws.g1.id),
-      201,
-    );
-    expect(created).toEqual({
-      id: expect.any(String),
+const edit = (who: Browser, id: string, body: object) =>
+  who.json<Transaction>("PUT", `/transactions/${id}`, body);
+
+const plansOf = (who: Browser) =>
+  who.json<PlannedPayment[]>("GET", "/expenses/planned");
+
+const upcoming = (who: Browser, from: string, to: string) =>
+  who.json<UpcomingPayment[]>(
+    "GET",
+    `/expenses/planned/upcoming?from=${from}&to=${to}`,
+  );
+
+const linkedOf = async (who: Browser) =>
+  (await who.json<Transaction[]>("GET", "/transactions")).map((t) => [
+    t.date,
+    t.plannedPaymentId,
+  ]);
+
+describe("planned payments", () => {
+  test("marking a transaction makes one, and links the others like it, one per month", async () => {
+    const ws = await setupWorkspace(db);
+    await add(ws.contributor, fee(ws, "2026-01-05"));
+    const feb = await add(ws.contributor, fee(ws, "2026-02-06"));
+    await add(ws.contributor, fee(ws, "2026-02-20")); // a second one that month
+    await add(ws.contributor, fee(ws, "2026-01-09", { amountCents: 100 }));
+
+    const marked = await edit(ws.contributor, feb.id, {
+      ...fee(ws, "2026-02-06"),
+      plannedInterval: 1,
+    });
+    const [plan] = await plansOf(ws.viewer);
+    expect(marked.plannedPaymentId).toBe(plan!.id);
+    expect(plan).toMatchObject({
       userId: ws.users.contributor.id,
       groupId: ws.g1.id,
-      categoryId: "housing",
-      amountCents: 90000,
+      kind: "expense",
+      ...sides("expense", ws.cash.id),
+      categoryId: "kids",
+      amountCents: 25000,
       currency: "EUR",
-      fixedAmount: true,
-      source: "cash",
-      accountId: ws.cash.id,
-      note: "Rent",
-      startDate: "2026-01-31",
+      startDate: "2026-02-06",
       intervalMonths: 1,
       endDate: null,
+      lastDate: "2026-02-06",
+      count: 2,
     });
+    expect(await linkedOf(ws.viewer)).toEqual([
+      ["2026-01-05", plan!.id],
+      ["2026-01-09", null],
+      ["2026-02-06", plan!.id],
+      ["2026-02-20", null],
+    ]);
+    // Others' groups' planned payments stay hidden.
+    expect(await plansOf(ws.other)).toEqual([]);
+  });
 
-    // Reading twice must not make the entries twice.
-    await ws.contributor.json("GET", "/transactions");
-    const entries = await ws.viewer.json<Transaction[]>("GET", "/transactions");
-    expect(entries.map((e) => e.date)).toEqual(["2026-01-31", "2026-02-28"]);
-    expect(entries[0]).toMatchObject({
-      userId: ws.users.contributor.id,
+  test("upcoming are the occurrences no transaction of their period fulfils", async () => {
+    const ws = await setupWorkspace(db);
+    const jan = await add(ws.contributor, {
+      ...fee(ws, "2026-01-31"),
+      plannedInterval: 1,
+    });
+    // March's arrived early in the month; April and May are still expected.
+    await add(ws.contributor, fee(ws, "2026-03-02"));
+    const expected = await upcoming(ws.viewer, "2026-02-01", "2026-05-31");
+    expect(expected.map((u) => u.date)).toEqual([
+      "2026-02-28",
+      "2026-04-30",
+      "2026-05-31",
+    ]);
+    expect(expected[0]).toEqual({
+      plannedPaymentId: jan.plannedPaymentId!,
       groupId: ws.g1.id,
-      categoryId: "housing",
-      amountCents: 90000,
-      note: "Rent",
-      plannedPaymentId: created.id,
-      needsConfirmation: false,
+      kind: "expense",
+      ...sides("expense", ws.cash.id),
+      placeId: jan.placeId,
+      categoryId: "kids",
+      amountCents: 25000,
+      currency: "EUR",
+      note: "",
+      date: "2026-02-28",
     });
-    // Other groups see nothing.
-    expect(await ws.other.json("GET", "/transactions")).toEqual([]);
   });
 
-  test("upcoming payments start after the last entry made", async () => {
+  test("a new transaction like it links when its period is open", async () => {
     const ws = await setupWorkspace(db);
-    await ws.contributor.json(
-      "POST",
-      "/expenses/planned",
-      payment(ws, ws.g1.id, { endDate: "2026-05-30" }),
-      201,
-    );
-    await ws.contributor.json(
-      "POST",
-      "/expenses/planned",
-      payment(ws, ws.g1.id, {
-        categoryId: "salary",
-        startDate: "2026-03-20",
-        intervalMonths: 3,
-        fixedAmount: false,
-      }),
-      201,
-    );
-
-    const upcoming = await ws.viewer.json<UpcomingPayment[]>(
-      "GET",
-      "/expenses/planned/upcoming?from=2026-03-01&to=2026-12-31",
-    );
-    expect(upcoming.map((u) => [u.categoryId, u.date])).toEqual([
-      ["salary", "2026-03-20"],
-      ["housing", "2026-03-31"],
-      ["housing", "2026-04-30"],
-      ["salary", "2026-06-20"],
-      ["salary", "2026-09-20"],
-      ["salary", "2026-12-20"],
-    ]);
-  });
-
-  test("planned income comes into its account", async () => {
-    const ws = await setupWorkspace(db);
-    await ws.contributor.json(
-      "POST",
-      "/expenses/planned",
-      payment(ws, ws.g1.id, { categoryId: "salary", startDate: "2026-03-01" }),
-      201,
-    );
-
-    expect(await ws.contributor.json("GET", "/transactions")).toEqual([
-      expect.objectContaining({
-        kind: "income",
-        categoryId: "salary",
-        fromAccountId: null,
-        toAccountId: ws.cash.id,
-        toPurpose: "current",
-      }),
-    ]);
-  });
-
-  test("changes reach only the payments still to come", async () => {
-    const ws = await setupWorkspace(db);
-    const created = await ws.contributor.json<PlannedPayment>(
-      "POST",
-      "/expenses/planned",
-      payment(ws, ws.g1.id),
-      201,
-    );
-    await ws.contributor.json(
-      "PUT",
-      `/expenses/planned/${created.id}`,
-      payment(ws, ws.g1.id, { amountCents: 95000 }),
-    );
-
-    const entries = await ws.contributor.json<Transaction[]>(
-      "GET",
-      "/transactions",
-    );
-    expect(entries.map((e) => e.amountCents)).toEqual([90000, 90000]);
-    const [next] = await ws.contributor.json<UpcomingPayment[]>(
-      "GET",
-      "/expenses/planned/upcoming?from=2026-03-01&to=2026-03-31",
-    );
-    expect(next).toMatchObject({ date: "2026-03-31", amountCents: 95000 });
-
-    const listed = await ws.viewer.json<PlannedPayment[]>(
-      "GET",
-      "/expenses/planned",
-    );
-    expect(listed).toEqual([{ ...created, amountCents: 95000 }]);
-    expect(await ws.other.json("GET", "/expenses/planned")).toEqual([]);
-
-    // Deleting stops it; its entries stay.
-    await ws.contributor.request("DELETE", `/expenses/planned/${created.id}`);
+    const jan = await add(ws.contributor, {
+      ...fee(ws, "2026-01-05"),
+      plannedInterval: 3,
+    });
+    const planId = jan.plannedPaymentId;
+    // January to March is one period: already fulfilled.
     expect(
-      await ws.contributor.json(
-        "GET",
-        "/expenses/planned/upcoming?from=2026-03-01&to=2026-12-31",
-      ),
-    ).toEqual([]);
+      (await add(ws.contributor, fee(ws, "2026-03-05"))).plannedPaymentId,
+    ).toBeNull();
     expect(
-      await ws.contributor.json<Transaction[]>("GET", "/transactions"),
-    ).toHaveLength(2);
-  });
-
-  test("viewers cannot plan; the body is validated", async () => {
-    const ws = await setupWorkspace(db);
-    expect(
-      (
-        await ws.viewer.request(
-          "POST",
-          "/expenses/planned",
-          payment(ws, ws.g1.id),
-        )
-      ).status,
-    ).toBe(403);
-
-    const cases: [object, string][] = [
-      [{ intervalMonths: 2 }, "errors.interval"],
-      [{ endDate: "2026-01-01" }, "errors.endDate"],
-      [{ source: "card" }, "errors.moneySource"],
-      // Bank money needs a bank account, not cash.
-      [{ source: "bank" }, "errors.accountKind"],
-      [{ categoryId: "nope" }, "errors.category"],
-      [{ groupId: ws.g2.id }, "errors.group"],
-    ];
-    for (const [over, code] of cases) {
-      const res = await ws.contributor.request(
-        "POST",
-        "/expenses/planned",
-        payment(ws, ws.g1.id, over),
-      );
-      expect(res.status).toBe(400);
-      expect(await codeOf(res)).toBe(code);
+      (await add(ws.contributor, fee(ws, "2026-04-05"))).plannedPaymentId,
+    ).toBe(planId);
+    // Another amount, place or account is not it.
+    for (const over of [
+      { amountCents: 25001 },
+      { place: "Zoo" },
+      sides("income", ws.cash.id),
+    ]) {
+      const other = await add(ws.contributor, {
+        ...fee(ws, "2026-07-05", over),
+        categoryId:
+          "toAccountId" in over && over.toAccountId ? "salary" : "kids",
+      });
+      expect(other.plannedPaymentId).toBeNull();
     }
+    // Before its start it was not planned yet.
+    expect(
+      (await add(ws.contributor, fee(ws, "2025-12-05"))).plannedPaymentId,
+    ).toBeNull();
   });
-});
 
-describe("notifications", () => {
-  test("each user closes their own; estimated amounts wait for confirmation", async () => {
+  test("statement rows like it link when imported", async () => {
     const ws = await setupWorkspace(db);
-    await ws.contributor.json(
+    await add(ws.contributor, {
+      groupId: ws.g1.id,
+      categoryId: "salary",
+      date: "2026-10-28",
+      amountCents: 100000,
+      place: "Employer",
+      plannedInterval: 1,
+      ...sides("income", ws.cash.id),
+    });
+    const csv = [
+      "Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance",
+      "Transfer,Current,2026-11-03 10:00:00,2026-11-03 10:00:01,Employer,1000,0,EUR,COMPLETED,1100",
+      "Card Payment,Current,2026-11-04 10:00:00,2026-11-04 10:00:00,Rewe,-5,0,EUR,COMPLETED,1095",
+    ].join("\n");
+    const data = new FormData();
+    data.append("file", new File([csv], "statement.csv", { type: "text/csv" }));
+    data.append("accountId", ws.cash.id);
+    const result = await ws.contributor.json<ImportResult>(
       "POST",
-      "/expenses/planned",
-      payment(ws, ws.g1.id, {
-        categoryId: "kids",
-        note: "School lunch",
-        startDate: "2026-03-01",
-        fixedAmount: false,
-        amountCents: 6000,
-      }),
+      "/imports",
+      data,
       201,
     );
+    expect(result).toMatchObject({ added: 2, planned: 1 });
+    const [plan] = await plansOf(ws.viewer);
+    expect(plan).toMatchObject({ count: 2, lastDate: "2026-11-03" });
+    expect(await upcoming(ws.viewer, "2026-11-01", "2026-11-30")).toEqual([]);
+  });
 
-    const [notice] = await ws.contributor.json<Transaction[]>(
-      "GET",
-      "/notifications",
-    );
-    expect(notice).toMatchObject({
-      date: "2026-03-01",
-      amountCents: 6000,
-      needsConfirmation: true,
+  test("marking again links to the one with its template, or changes how often it repeats", async () => {
+    const ws = await setupWorkspace(db);
+    const jan = await add(ws.contributor, {
+      ...fee(ws, "2026-01-05"),
+      plannedInterval: 1,
     });
+    // Added unmarked into a filled month, then marked: the same planned payment, now quarterly.
+    const twin = await add(ws.contributor, fee(ws, "2026-01-20"));
+    expect(twin.plannedPaymentId).toBeNull();
+    const linked = await edit(ws.contributor, twin.id, {
+      ...fee(ws, "2026-01-20"),
+      plannedInterval: 3,
+    });
+    expect(linked.plannedPaymentId).toBe(jan.plannedPaymentId);
+    // Marked again: only how often it repeats changes.
+    await edit(ws.contributor, jan.id, {
+      ...fee(ws, "2026-01-05"),
+      plannedInterval: 6,
+    });
+    // Left out, nothing changes.
+    await edit(ws.contributor, jan.id, fee(ws, "2026-01-05", { note: "Jan" }));
+    const plans = await plansOf(ws.viewer);
+    expect(plans).toHaveLength(1);
+    expect(plans[0]).toMatchObject({ intervalMonths: 6, count: 2 });
 
-    const confirmed = await ws.contributor.json<Transaction>(
-      "PUT",
-      `/transactions/${notice!.id}/confirm`,
-      { amountCents: 7250 },
-    );
-    expect(confirmed).toMatchObject({
-      amountCents: 7250,
-      needsConfirmation: false,
+    // One a day: a twin of the same day stays unlinked.
+    const sameDay = await add(ws.contributor, fee(ws, "2026-01-05"));
+    const kept = await edit(ws.contributor, sameDay.id, {
+      ...fee(ws, "2026-01-05"),
+      plannedInterval: 6,
     });
-    await ws.contributor.request("POST", "/notifications/dismiss", {
-      transactionIds: [notice!.id],
-    });
+    expect(kept.plannedPaymentId).toBeNull();
+  });
 
-    expect(await ws.contributor.json("GET", "/notifications")).toEqual([]);
-    // The viewer still has it, already confirmed, and only closes it.
-    const [theirs] = await ws.viewer.json<Transaction[]>(
-      "GET",
-      "/notifications",
-    );
-    expect(theirs).toMatchObject({ id: notice!.id, needsConfirmation: false });
+  test("unmarking unlinks; the last one takes its planned payment along", async () => {
+    const ws = await setupWorkspace(db);
+    const jan = await add(ws.contributor, {
+      ...fee(ws, "2026-01-05"),
+      plannedInterval: 1,
+    });
+    const feb = await add(ws.contributor, fee(ws, "2026-02-05"));
+    expect(feb.plannedPaymentId).toBe(jan.plannedPaymentId);
+
+    const unmarked = await edit(ws.contributor, feb.id, {
+      ...fee(ws, "2026-02-05"),
+      plannedInterval: null,
+    });
+    expect(unmarked.plannedPaymentId).toBeNull();
+    expect(await plansOf(ws.viewer)).toHaveLength(1);
+    await edit(ws.contributor, jan.id, {
+      ...fee(ws, "2026-01-05"),
+      plannedInterval: null,
+    });
+    expect(await plansOf(ws.viewer)).toEqual([]);
+    // Unmarking one that is not planned changes nothing.
+    const again = await edit(ws.contributor, jan.id, {
+      ...fee(ws, "2026-01-05"),
+      plannedInterval: null,
+    });
+    expect(again.plannedPaymentId).toBeNull();
+  });
+
+  test("the admin changes and deletes them", async () => {
+    const ws = await setupWorkspace(db);
+    const jan = await add(ws.contributor, {
+      ...fee(ws, "2026-01-05"),
+      plannedInterval: 1,
+      note: "Kita",
+    });
+    const id = jan.plannedPaymentId!;
+    const change = {
+      groupId: ws.g1.id,
+      amountCents: 26000,
+      note: "Kita, more",
+      startDate: "2026-01-05",
+      intervalMonths: 1,
+      endDate: "2026-02-28",
+    };
     expect(
-      (
-        await ws.viewer.request("PUT", `/transactions/${notice!.id}/confirm`, {
-          amountCents: 1,
-        })
-      ).status,
+      (await ws.contributor.request("PUT", `/expenses/planned/${id}`, change))
+        .status,
     ).toBe(403);
-    await ws.viewer.request("POST", "/notifications/dismiss", {
-      transactionIds: [notice!.id],
+    const changed = await ws.admin.json<PlannedPayment>(
+      "PUT",
+      `/expenses/planned/${id}`,
+      change,
+    );
+    expect(changed).toMatchObject({ ...change, count: 1 });
+    // Ended: nothing is expected after its end, and nothing later links.
+    expect(
+      (await upcoming(ws.viewer, "2026-02-01", "2026-06-30")).map(
+        (u) => u.date,
+      ),
+    ).toEqual(["2026-02-05"]);
+    const late = await add(
+      ws.contributor,
+      fee(ws, "2026-04-05", { amountCents: 26000 }),
+    );
+    expect(late.plannedPaymentId).toBeNull();
+    await ws.contributor.json(
+      "POST",
+      "/transactions",
+      fee(ws, "2026-02-10", { amountCents: 26000 }),
+      201,
+    );
+    await ws.contributor.json(
+      "POST",
+      "/transactions",
+      fee(ws, "2026-05-10", { amountCents: 26000 }),
+      201,
+    );
+    // Marking a twin links only up to the end.
+    const twin = await add(
+      ws.contributor,
+      fee(ws, "2026-01-25", { amountCents: 26000 }),
+    );
+    await ws.admin.json("PUT", `/expenses/planned/${id}`, {
+      ...change,
+      amountCents: 25000,
     });
-    expect(await ws.viewer.json("GET", "/notifications")).toEqual([]);
-    // Users of other groups never see it.
-    expect(await ws.other.json("GET", "/notifications")).toEqual([]);
+    await edit(ws.contributor, twin.id, {
+      ...fee(ws, "2026-01-25"),
+      plannedInterval: 1,
+    });
+
+    const bad = await ws.admin.request("PUT", `/expenses/planned/${id}`, {
+      ...change,
+      endDate: "2025-12-31",
+    });
+    expect(await codeOf(bad)).toBe("errors.endDate");
+    const missing = await ws.admin.request(
+      "PUT",
+      "/expenses/planned/00000000-0000-4000-8000-000000000000",
+      change,
+    );
+    expect(missing.status).toBe(404);
+
+    expect(
+      (await ws.contributor.request("DELETE", `/expenses/planned/${id}`))
+        .status,
+    ).toBe(403);
+    expect(
+      (await ws.admin.request("DELETE", `/expenses/planned/${id}`)).status,
+    ).toBe(204);
+    expect(await plansOf(ws.viewer)).toEqual([]);
+    const all = await ws.viewer.json<Transaction[]>("GET", "/transactions");
+    expect(all.every((t) => t.plannedPaymentId === null)).toBe(true);
+  });
+
+  test("the interval is validated", async () => {
+    const ws = await setupWorkspace(db);
+    const res = await ws.contributor.request("POST", "/transactions", {
+      ...fee(ws, "2026-01-05"),
+      plannedInterval: 2,
+    });
+    expect(await codeOf(res)).toBe("errors.interval");
   });
 });
 

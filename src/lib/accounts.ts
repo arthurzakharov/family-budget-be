@@ -12,7 +12,10 @@ export async function usedAccounts(
 ): Promise<Set<string>> {
   const [payments, moves] = await Promise.all([
     db
-      .selectDistinct({ id: plannedPayments.accountId })
+      .selectDistinct({
+        from: plannedPayments.fromAccountId,
+        to: plannedPayments.toAccountId,
+      })
       .from(plannedPayments)
       .where(eq(plannedPayments.workspaceId, workspaceId)),
     db
@@ -23,44 +26,41 @@ export async function usedAccounts(
       .from(transactions)
       .where(eq(transactions.workspaceId, workspaceId)),
   ]);
-  return new Set([
-    ...payments.map(({ id }) => id),
-    ...moves.flatMap(({ from, to }) => [from, to].filter((id) => id !== null)),
-  ]);
+  return new Set(
+    [...payments, ...moves]
+      .flatMap(({ from, to }) => [from, to])
+      .filter((id) => id !== null),
+  );
 }
 
 /**
- * The purposes of the account that records use: the transactions' sides,
- * and `current` for its planned payments.
+ * The purposes of the account that records use: the sides of its
+ * transactions and planned payments.
  */
 export async function usedPurposes(
   db: Db,
   accountId: string,
 ): Promise<Set<AccountPurpose>> {
-  const [payment, moves] = await Promise.all([
-    db
-      .select({ id: plannedPayments.id })
-      .from(plannedPayments)
-      .where(eq(plannedPayments.accountId, accountId))
-      .limit(1),
+  const sidesOf = (table: typeof transactions | typeof plannedPayments) =>
     db
       .selectDistinct({
-        fromAccountId: transactions.fromAccountId,
-        fromPurpose: transactions.fromPurpose,
-        toAccountId: transactions.toAccountId,
-        toPurpose: transactions.toPurpose,
+        fromAccountId: table.fromAccountId,
+        fromPurpose: table.fromPurpose,
+        toAccountId: table.toAccountId,
+        toPurpose: table.toPurpose,
       })
-      .from(transactions)
+      .from(table)
       .where(
         or(
-          eq(transactions.fromAccountId, accountId),
-          eq(transactions.toAccountId, accountId),
+          eq(table.fromAccountId, accountId),
+          eq(table.toAccountId, accountId),
         ),
-      ),
-  ]);
+      );
+  const sides = (
+    await Promise.all([sidesOf(transactions), sidesOf(plannedPayments)])
+  ).flat();
   const used = new Set<AccountPurpose>();
-  if (payment.length > 0) used.add("current");
-  for (const m of moves) {
+  for (const m of sides) {
     if (m.fromAccountId === accountId && m.fromPurpose) used.add(m.fromPurpose);
     if (m.toAccountId === accountId && m.toPurpose) used.add(m.toPurpose);
   }

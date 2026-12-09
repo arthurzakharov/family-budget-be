@@ -91,13 +91,11 @@ export async function currenciesInUse(
 
 /**
  * One of a record's sides: the account its money came from or went to
- * (`null`: outside the household), the purpose of that account it is of and,
- * for planned payments, the kind the account must be.
+ * (`null`: outside the household) and the purpose of that account it is of.
  */
 export type RecordSide = {
   accountId: string | null;
   purpose: string;
-  source?: string;
 };
 
 type RecordCurrencyParams = {
@@ -115,9 +113,7 @@ type RecordCurrencyParams = {
  * or the default (400 `errors.noCurrency` without one), and must be turned on
  * (400 `errors.currency`). Also throws
  * 400 `errors.account` unless every account is the workspace's, and
- * `errors.accountKind` unless each is of its side's kind (a bank account for
- * bank money, a cash account for cash), and `errors.accountPurpose` unless
- * each has its side's purpose.
+ * `errors.accountPurpose` unless each has its side's purpose.
  */
 export async function recordCurrency(
   db: Db,
@@ -148,13 +144,6 @@ export async function recordCurrency(
     const atAccount = sides.flatMap((s) =>
       s.accountId ? [{ ...s, account: byId.get(s.accountId)! }] : [],
     );
-    if (
-      atAccount.some(
-        (s) => s.source !== undefined && s.account.kind !== s.source,
-      )
-    ) {
-      throw new ApiError(400, "errors.accountKind");
-    }
     if (
       atAccount.some(
         (s) => !(s.account.purposes as string[]).includes(s.purpose),

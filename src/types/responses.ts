@@ -502,6 +502,8 @@ export type ImportResult = {
   skipped: number;
   /** Of `added`, those whose place suggests no category yet. */
   uncategorized: number;
+  /** New transactions that are a planned payment's occurrence (of `added` and `transfers`). */
+  planned: number;
 };
 
 /** Where money came from or went to: a bank account or cash. */
@@ -588,10 +590,8 @@ export type Transaction = GroupRecord & {
    * `Place`); `null` when not given. Always `null` for transfers.
    */
   placeId: string | null;
-  /** The planned payment that made it; `null` for others. */
+  /** The planned payment it is an occurrence of (see `PlannedPayment`); `null` for others. */
   plannedPaymentId: string | null;
-  /** Made from a planned payment without a fixed amount, and nobody has confirmed the amount yet. */
-  needsConfirmation: boolean;
   /**
    * When the payment started and when it was completed, `YYYY-MM-DD HH:MM:SS`
    * in local time (a bank may take the money later than it was spent).
@@ -611,46 +611,64 @@ export type Transaction = GroupRecord & {
 export type IntervalMonths = 1 | 3 | 4 | 6 | 12;
 
 /**
- * A payment that repeats every `intervalMonths` months from `startDate` until
- * `endDate`. Each one that comes due becomes an expense entry.
+ * A transaction that repeats every `intervalMonths` months: a phantom the
+ * budget counts on. It is made by marking a transaction as planned, and
+ * makes no transactions itself; a real transaction of a period that matches
+ * it (same kind, sides, place, amount and currency; any day of the period)
+ * links to it instead (`Transaction.plannedPaymentId`), whether added by hand,
+ * imported or marked. A period is `intervalMonths` calendar months from the
+ * start's month on: for a monthly one, each month.
  */
 export type PlannedPayment = {
   id: string;
-  /** The user who set it up; `null` once that user is deleted. */
+  /** The user it was set up under; `null` once that user is deleted. */
   userId: string | null;
   groupId: string;
-  categoryId: string;
-  /** Positive, in cents of `currency`; only an estimate unless `fixedAmount`. */
+  kind: TransactionKind;
+  /** The sides, as in `Transaction`. */
+  fromAccountId: string | null;
+  fromPurpose: AccountPurpose | null;
+  toAccountId: string | null;
+  toPurpose: AccountPurpose | null;
+  /** Income and expenses: the place; `null` without one, and for transfers. */
+  placeId: string | null;
+  /** Income and expenses: the category (`null` while it has none); `null` for transfers. */
+  categoryId: string | null;
+  /** Positive, in cents of `currency`. */
   amountCents: number;
-  /** The account's currency. */
   currency: CurrencyCode;
-  /** Whether every payment is this amount; otherwise each entry asks to confirm it. */
-  fixedAmount: boolean;
-  source: MoneySource;
-  /** The account the money came from or went to, of the `source` kind. */
-  accountId: string;
   note: string;
-  /** First payment, `YYYY-MM-DD`; later ones fall on the same day of the month (or the month's last day). */
+  /** The day of the transaction it was made from, `YYYY-MM-DD`; later ones are expected on the same day of the month (or the month's last day). */
   startDate: string;
   intervalMonths: IntervalMonths;
-  /** Last day a payment may fall on; `null` means "for ever". */
+  /** Last day one is expected on; `null` means "for ever". */
   endDate: string | null;
+  /** The latest transaction linked to it, `YYYY-MM-DD`; `null` when none is. */
+  lastDate: string | null;
+  /** How many transactions are linked to it. */
+  count: number;
 };
 
-/** A planned payment that has not come due yet. */
+/**
+ * An occurrence of a planned payment that no transaction of its period has
+ * fulfilled yet: money still expected (even when its day has passed).
+ */
 export type UpcomingPayment = Pick<
   PlannedPayment,
   | "groupId"
+  | "kind"
+  | "fromAccountId"
+  | "fromPurpose"
+  | "toAccountId"
+  | "toPurpose"
+  | "placeId"
   | "categoryId"
   | "amountCents"
   | "currency"
-  | "fixedAmount"
-  | "source"
-  | "accountId"
   | "note"
 > & {
   plannedPaymentId: string;
-  /** `YYYY-MM-DD` */
+  /** The day it is expected on, `YYYY-MM-DD`. */
   date: string;
 };
 

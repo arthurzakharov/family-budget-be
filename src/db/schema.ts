@@ -395,11 +395,23 @@ const accountId = () =>
   });
 
 /**
- * A payment that repeats every `intervalMonths` months from `startDate` (on
- * that day of the month, or the month's last day when it is shorter) until
- * `endDate`. Each one that comes due becomes an expense entry; `categoryId`
- * works as in entries. Without `fixedAmount` the amount is only an estimate,
- * and the entries it makes wait for someone to confirm their amount.
+ * What a transaction is, by its sides: money from outside (a place) into an
+ * account is income, from an account out to a place an expense, and between
+ * two of the household's accounts (or purposes) a transfer.
+ */
+export const transactionKind = pgEnum("transaction_kind", [
+  "expense",
+  "income",
+  "transfer",
+]);
+
+/**
+ * A transaction that repeats every `intervalMonths` months from `startDate`
+ * until `endDate`: income, an expense or a transfer, as a template (sides,
+ * place, category, amount). It makes no transactions itself; it is a phantom
+ * the budget counts on until a real transaction of its period links to it
+ * (`transactions.plannedPaymentId`). A period is `intervalMonths` calendar
+ * months from the start's month on (for a monthly one, each month).
  */
 export const plannedPayments = pgTable(
   "planned_payments",
@@ -412,21 +424,28 @@ export const plannedPayments = pgTable(
     groupId: uuid()
       .notNull()
       .references(() => groups.id, { onDelete: "restrict" }),
-    categoryId: varchar({ length: 64 }).notNull(),
+    kind: transactionKind()
+      .notNull()
+      .generatedAlwaysAs(
+        sql`case when from_account_id is null then 'income'::transaction_kind when to_account_id is null then 'expense'::transaction_kind else 'transfer'::transaction_kind end`,
+      ),
+    /** The sides, as in `transactions`. */
+    fromAccountId: accountId(),
+    fromPurpose: accountPurpose(),
+    toAccountId: accountId(),
+    toPurpose: accountPurpose(),
+    /** Income and expenses: where the money is spent or comes from; `null` without one, and for transfers. */
+    placeId: uuid().references(() => places.id, { onDelete: "set null" }),
+    /** Income and expenses: their category; `null` for transfers. */
+    categoryId: varchar({ length: 64 }),
     amountCents: integer().notNull(),
-    /** The account's currency. */
+    /** The accounts' currency. */
     currency: currency(),
-    fixedAmount: boolean().notNull(),
-    source: moneySource().notNull(),
-    /** An account of the `source` kind. */
-    accountId: accountId().notNull(),
     note: varchar({ length: 200 }).notNull().default(""),
     startDate: date({ mode: "string" }).notNull(),
     intervalMonths: integer().notNull(),
-    /** Last day an entry may be made on; `null` means "for ever". */
+    /** Last day it is expected on; `null` means "for ever". */
     endDate: date({ mode: "string" }),
-    /** Date of the latest entry made; `null` until the first comes due. */
-    lastDoneDate: date({ mode: "string" }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -440,23 +459,28 @@ export const plannedPayments = pgTable(
       sql`${table.intervalMonths} in (1, 3, 4, 6, 12)`,
     ),
     check(
+      "planned_payments_from_purpose",
+      sql`(${table.fromAccountId} is null) = (${table.fromPurpose} is null)`,
+    ),
+    check(
+      "planned_payments_to_purpose",
+      sql`(${table.toAccountId} is null) = (${table.toPurpose} is null)`,
+    ),
+    check(
+      "planned_payments_some_account",
+      sql`${table.fromAccountId} is not null or ${table.toAccountId} is not null`,
+    ),
+    check(
+      "planned_payments_transfer_without_place",
+      sql`${table.fromAccountId} is null or ${table.toAccountId} is null or (${table.categoryId} is null and ${table.placeId} is null)`,
+    ),
+    check(
       "planned_payments_end_after_start",
       sql`${table.endDate} is null or ${table.endDate} >= ${table.startDate}`,
     ),
     index("planned_payments_workspace_id_idx").on(table.workspaceId),
   ],
 );
-
-/**
- * What a transaction is, by its sides: money from outside (a place) into an
- * account is income, from an account out to a place an expense, and between
- * two of the household's accounts (or purposes) a transfer.
- */
-export const transactionKind = pgEnum("transaction_kind", [
-  "expense",
-  "income",
-  "transfer",
-]);
 
 /**
  * Money moving from one side to another. A side is one of the workspace's
@@ -467,9 +491,8 @@ export const transactionKind = pgEnum("transaction_kind", [
  * (`null` while nobody has picked one: imported at a place without one);
  * transfers have neither category nor place. Imported transactions keep
  * `importKey`, a fingerprint of their bank statement row, so importing the
- * same statement again adds nothing. Ones a planned payment made keep its id
- * (one per payment and day); `needsConfirmation` marks those whose estimated
- * amount nobody has confirmed yet.
+ * same statement again adds nothing. One that is a planned payment's
+ * occurrence keeps its id (`plannedPaymentId`, one per payment and day).
  */
 export const transactions = pgTable(
   "transactions",
@@ -503,7 +526,6 @@ export const transactions = pgTable(
     plannedPaymentId: uuid().references(() => plannedPayments.id, {
       onDelete: "set null",
     }),
-    needsConfirmation: boolean().notNull().default(false),
     /** A fingerprint of the statement row it was imported from; `null` for others. */
     importKey: varchar({ length: 64 }),
     /**
@@ -630,20 +652,6 @@ export const etfAllocations = pgTable(
     ),
     index("etf_allocations_etf_id_idx").on(table.etfId),
   ],
-);
-
-/** A planned payment's entry a user has closed in their notifications. */
-export const dismissedNotifications = pgTable(
-  "dismissed_notifications",
-  {
-    userId: uuid()
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    transactionId: uuid()
-      .notNull()
-      .references(() => transactions.id, { onDelete: "cascade" }),
-  },
-  (table) => [primaryKey({ columns: [table.userId, table.transactionId] })],
 );
 
 /**

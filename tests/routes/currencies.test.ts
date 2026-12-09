@@ -210,41 +210,25 @@ describe("currencies", () => {
     }
   });
 
-  test("planned payments and their entries keep the currency", async () => {
+  test("planned payments keep their transactions' currency", async () => {
     const ws = await withCurrencies();
-    const planned = await ws.contributor.json<PlannedPayment>(
+    await ws.contributor.json(
       "POST",
-      "/expenses/planned",
-      {
-        groupId: ws.g1.id,
+      "/transactions",
+      entry(ws.g1.id, {
         categoryId: "housing",
+        date: "2026-03-01",
         amountCents: 1_500_000,
-        fixedAmount: true,
-        accountId: ws.uah.id,
-        startDate: "2026-03-01",
-        intervalMonths: 1,
-      },
+        plannedInterval: 1,
+        ...sides("expense", ws.uah.id),
+      }),
       201,
     );
-    expect(planned.currency).toBe("UAH");
-    const edited = await ws.contributor.json<PlannedPayment>(
-      "PUT",
-      `/expenses/planned/${planned.id}`,
-      {
-        groupId: ws.g1.id,
-        categoryId: "housing",
-        amountCents: 1_500_000,
-        fixedAmount: true,
-        source: "cash",
-        accountId: ws.cashUah.id,
-        startDate: "2026-03-01",
-        intervalMonths: 1,
-      },
+    const [planned] = await ws.viewer.json<PlannedPayment[]>(
+      "GET",
+      "/expenses/planned",
     );
-    expect(edited.currency).toBe("UAH");
-
-    const [made] = await ws.viewer.json<Transaction[]>("GET", "/transactions");
-    expect(made!.currency).toBe("UAH");
+    expect(planned!.currency).toBe("UAH");
     const [next] = await ws.viewer.json<UpcomingPayment[]>(
       "GET",
       "/expenses/planned/upcoming?from=2026-04-01&to=2026-04-30",

@@ -185,6 +185,7 @@ describe("statement imports", () => {
       duplicates: 0,
       skipped: 1,
       uncategorized: 1,
+      planned: 0,
     });
     expect(again).toMatchObject({ added: 0, duplicates: 3, uncategorized: 0 });
     expect(preview.duplicates).toBe(3);
@@ -206,7 +207,6 @@ describe("statement imports", () => {
         note: "",
         placeId: placeOf("rewe"),
         plannedPaymentId: null,
-        needsConfirmation: false,
         startedAt: "2026-11-01 10:00:00",
         completedAt: "2026-11-02 09:00:00",
         hasTime: true,
@@ -505,6 +505,7 @@ describe("statement imports", () => {
       duplicates: 0,
       skipped: 1,
       uncategorized: 0,
+      planned: 0,
     });
   });
 
@@ -593,7 +594,6 @@ describe("statement imports", () => {
         categoryId: null,
         placeId: null,
         plannedPaymentId: null,
-        needsConfirmation: false,
         // Transfers keep the statement's moments too.
         startedAt: "2026-11-06 10:00:00",
         completedAt: "2026-11-06 10:00:00",

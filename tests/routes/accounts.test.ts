@@ -484,27 +484,31 @@ describe("accounts", () => {
 
   test("planned payments and transfers keep their accounts too", async () => {
     const ws = await withBanks();
-    const planned = await ws.contributor.json<PlannedPayment>(
+    // A salary marked as planned, then deleted: its planned payment stays.
+    const salary = await ws.contributor.json<Transaction>(
       "POST",
-      "/expenses/planned",
+      "/transactions",
       {
         groupId: ws.g1.id,
         categoryId: "salary",
+        date: "2026-02-28",
         amountCents: 300000,
-        fixedAmount: true,
-        source: "bank",
-        accountId: ws.sparkasse.id,
-        startDate: "2026-03-28",
-        intervalMonths: 1,
+        plannedInterval: 1,
+        ...sides("income", ws.sparkasse.id),
       },
       201,
     );
-    expect(planned.accountId).toBe(ws.sparkasse.id);
+    await ws.contributor.request("DELETE", `/transactions/${salary.id}`);
+    const [planned] = await ws.viewer.json<PlannedPayment[]>(
+      "GET",
+      "/expenses/planned",
+    );
+    expect(planned!.toAccountId).toBe(ws.sparkasse.id);
     const [next] = await ws.viewer.json<UpcomingPayment[]>(
       "GET",
       "/expenses/planned/upcoming?from=2026-03-01&to=2026-03-31",
     );
-    expect(next!.accountId).toBe(ws.sparkasse.id);
+    expect(next!.toAccountId).toBe(ws.sparkasse.id);
 
     await ws.contributor.json(
       "POST",
@@ -594,7 +598,6 @@ describe("transfers", () => {
       categoryId: null,
       placeId: null,
       plannedPaymentId: null,
-      needsConfirmation: false,
       startedAt: "2026-02-01 12:00:00",
       completedAt: "2026-02-01 12:00:00",
       hasTime: false,
