@@ -28,7 +28,7 @@ import {
   varchar,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
-import type { CurrencyCode } from "@/types/responses";
+import type { CurrencyCode, WealthPart } from "@/types/responses";
 
 const createdAt = () =>
   timestamp({ withTimezone: true }).notNull().defaultNow();
@@ -108,6 +108,12 @@ export const workspaces = pgTable("workspaces", {
     .array()
     .notNull()
     .default(sql`'{}'::text[]`),
+  /** What total wealth adds up by default (see `WealthSettings`); every part at first. */
+  wealthParts: text()
+    .array()
+    .$type<WealthPart[]>()
+    .notNull()
+    .default(sql`'{moneyFlow,deposit,etf,crypto}'::text[]`),
   createdAt: createdAt(),
 });
 

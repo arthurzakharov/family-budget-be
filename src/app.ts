@@ -23,6 +23,7 @@ import { createBudgetRoutes } from "@/routes/budget";
 import { createCurrencyRoutes } from "@/routes/currencies";
 import { createExpenseRoutes } from "@/routes/expenses";
 import { createImportRoutes } from "@/routes/imports";
+import { createWealthRoutes } from "@/routes/wealth";
 import { createPlaceRoutes } from "@/routes/places";
 import { createPlannedPaymentRoutes } from "@/routes/planned-payments";
 import { createRecordRoutes } from "@/routes/records";
@@ -100,7 +101,8 @@ export function createApp({
     .route("/", createAccountRoutes(db))
     .route("/", createCurrencyRoutes({ db, prices, now }))
     .route("/", createBudgetRoutes(db))
-    .route("/", createRecordRoutes(db));
+    .route("/", createRecordRoutes(db))
+    .route("/", createWealthRoutes(db));
 }
 
 /** App type for the typed RPC client (`hc<AppType>`). */

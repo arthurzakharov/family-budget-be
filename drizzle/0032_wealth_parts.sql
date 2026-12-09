@@ -1,0 +1,1 @@
+ALTER TABLE "workspaces" ADD COLUMN "wealth_parts" text[] DEFAULT '{moneyFlow,deposit,etf,crypto}'::text[] NOT NULL;

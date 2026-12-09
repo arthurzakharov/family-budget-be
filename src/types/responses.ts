@@ -466,6 +466,18 @@ export type ImportMatch = {
  */
 export type RecordKind = "moneyFlow" | "deposit" | "etf" | "crypto";
 
+/**
+ * A part of the household's wealth: everyday money in the accounts (money
+ * flow), the deposit, ETFs or crypto.
+ */
+export type WealthPart = RecordKind;
+
+/** What total wealth adds up unless a user picks otherwise; the admin sets it. */
+export type WealthSettings = {
+  /** In this order: moneyFlow, deposit, etf, crypto. */
+  parts: WealthPart[];
+};
+
 /** How many records a bulk delete took away. */
 export type RecordsDeleted = {
   transactions: number;
