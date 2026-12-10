@@ -61,6 +61,8 @@ const paymentSchema = z
       INTERVAL_MONTHS.map((months) => z.literal(months)),
       { error: "errors.interval" },
     ),
+    /** Left out: as it is. */
+    spreadMonthly: z.boolean().optional(),
     endDate: Schemas.date("errors.endDate")
       .nullish()
       .transform((value) => value ?? null),
@@ -101,6 +103,8 @@ const newPaymentSchema = z
       INTERVAL_MONTHS.map((months) => z.literal(months)),
       { error: "errors.interval" },
     ),
+    /** See `PlannedPayment.spreadMonthly`; spread unless said otherwise. */
+    spreadMonthly: z.boolean().default(true),
     endDate: Schemas.date("errors.endDate")
       .nullish()
       .transform((value) => value ?? null),
@@ -134,6 +138,7 @@ const columns = {
   anchorDate: plannedPayments.anchorDate,
   startDate: plannedPayments.startDate,
   intervalMonths: plannedPayments.intervalMonths,
+  spreadMonthly: plannedPayments.spreadMonthly,
   endDate: plannedPayments.endDate,
 };
 
@@ -278,6 +283,7 @@ export function createPlannedPaymentRoutes(db: Db) {
               // Expected from its first due day's period, not before.
               startDate: body.anchorDate,
               intervalMonths: body.intervalMonths,
+              spreadMonthly: body.spreadMonthly,
               endDate: body.endDate,
             })
             .returning({ id: plannedPayments.id });

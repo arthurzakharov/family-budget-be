@@ -276,7 +276,23 @@ describe("planned payments", () => {
       `/expenses/planned/${id}`,
       change,
     );
-    expect(changed).toMatchObject({ ...change, count: 1 });
+    expect(changed).toMatchObject({ ...change, spreadMonthly: true, count: 1 });
+    // Whether it is spread is kept unless said.
+    const whole = await ws.admin.json<PlannedPayment>(
+      "PUT",
+      `/expenses/planned/${id}`,
+      { ...change, spreadMonthly: false },
+    );
+    expect(whole.spreadMonthly).toBe(false);
+    expect(
+      (
+        await ws.admin.json<PlannedPayment>(
+          "PUT",
+          `/expenses/planned/${id}`,
+          change,
+        )
+      ).spreadMonthly,
+    ).toBe(false);
     // Ended: nothing is expected after its end, and nothing later links.
     expect(
       (await upcoming(ws.viewer, "2026-02-01", "2026-06-30")).map(
@@ -697,6 +713,7 @@ describe("planned payments", () => {
       anchorDate: "2027-02-15",
       startDate: "2027-02-15",
       intervalMonths: 6,
+      spreadMonthly: true,
       endDate: null,
       lastDate: null,
       count: 0,
@@ -746,11 +763,13 @@ describe("planned payments", () => {
       toPurpose: "current",
       amountCents: 5000,
       anchorDate: "2027-01-01",
-      intervalMonths: 1,
+      intervalMonths: 3,
+      spreadMonthly: false,
     });
     expect(toDeposit.status).toBe(201);
     expect(await toDeposit.json()).toMatchObject({
       kind: "transfer",
+      spreadMonthly: false,
       placeId: null,
       categoryId: null,
     });

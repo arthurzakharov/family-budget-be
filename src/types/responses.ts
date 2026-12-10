@@ -677,6 +677,12 @@ export type PlannedPayment = {
   /** Expected from this day's period on; `null`: since the workspace's first transaction. */
   startDate: string | null;
   intervalMonths: IntervalMonths;
+  /**
+   * For an expense or transfer repeating less often than monthly: whether the
+   * budget sets its part aside every month up to each payment, or counts the
+   * payment whole in its own month. Monthly payments and income ignore it.
+   */
+  spreadMonthly: boolean;
   /** Expected up to this day's period (the last one); `null` means "for ever". */
   endDate: string | null;
   /** The latest transaction linked to it, `YYYY-MM-DD`; `null` when none is. */

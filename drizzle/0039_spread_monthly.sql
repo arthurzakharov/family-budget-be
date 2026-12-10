@@ -1,0 +1,1 @@
+ALTER TABLE "planned_payments" ADD COLUMN "spread_monthly" boolean DEFAULT true NOT NULL;

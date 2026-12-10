@@ -465,6 +465,12 @@ export const plannedPayments = pgTable(
     /** Expected from this day's period on; `null`: since the workspace's first transaction. */
     startDate: date({ mode: "string" }),
     intervalMonths: integer().notNull(),
+    /**
+     * For an expense or transfer repeating less often than monthly: whether the
+     * budget sets its part aside every month up to it (`true`) or counts it
+     * whole in its own month. Monthly payments and income ignore it.
+     */
+    spreadMonthly: boolean().notNull().default(true),
     /** Expected up to this day's period; `null` means "for ever". */
     endDate: date({ mode: "string" }),
     createdAt: createdAt(),

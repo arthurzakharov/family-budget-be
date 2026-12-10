@@ -274,6 +274,13 @@
       "when": 1796911354412,
       "tag": "0038_deleted_categories",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796930037062,
+      "tag": "0039_spread_monthly",
+      "breakpoints": true
     }
   ]
 }
