@@ -1,6 +1,13 @@
-import { eq } from "drizzle-orm";
+import { and, count, eq, isNotNull } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { expenseCategories, workspaces } from "@/db/schema";
+import {
+  expenseCategories,
+  plannedPayments,
+  transactions,
+  workspaces,
+} from "@/db/schema";
+import { visibleTo } from "@/lib/records";
+import type { CurrentUser } from "@/lib/sessions";
 import { ApiError } from "@/errors";
 import type { Category, CategoryKind, CategoryNames } from "@/types/responses";
 
@@ -37,15 +44,24 @@ type AllCategoriesParams = {
   custom: { id: string; kind: CategoryKind; names: CategoryNames }[];
   /** Ids of hidden categories. */
   hidden: string[];
+  /** Ids of built-in categories the admin deleted; left out. */
+  deleted?: string[];
 };
+
+/** A category as the workspace has it, before counting its records. */
+export type WorkspaceCategory = Omit<Category, "count" | "plannedCount">;
 
 /** Built-in and custom categories, each with its hidden flag. */
 export function allCategories({
   custom,
   hidden,
-}: AllCategoriesParams): Category[] {
+  deleted = [],
+}: AllCategoriesParams): WorkspaceCategory[] {
   return [
-    ...BUILT_IN_CATEGORIES.map((c) => ({ ...c, names: null })),
+    ...BUILT_IN_CATEGORIES.filter((c) => !deleted.includes(c.id)).map((c) => ({
+      ...c,
+      names: null,
+    })),
     ...custom.map(({ id, kind, names }) => ({ id, kind, names })),
   ].map((c) => ({ ...c, hidden: hidden.includes(c.id) }));
 }
@@ -54,10 +70,13 @@ export function allCategories({
 export async function workspaceCategories(
   db: Db,
   workspaceId: string,
-): Promise<Category[]> {
+): Promise<WorkspaceCategory[]> {
   const [[workspace], custom] = await Promise.all([
     db
-      .select({ hidden: workspaces.hiddenCategories })
+      .select({
+        hidden: workspaces.hiddenCategories,
+        deleted: workspaces.deletedCategories,
+      })
       .from(workspaces)
       .where(eq(workspaces.id, workspaceId)),
     db
@@ -78,7 +97,70 @@ export async function workspaceCategories(
       names: { en, ru },
     })),
     hidden: workspace!.hidden,
+    deleted: workspace!.deleted,
   });
+}
+
+/** The workspace's categories with how many of the records the user may see have each. */
+export async function categoriesFor(
+  db: Db,
+  user: CurrentUser,
+): Promise<Category[]> {
+  const [categories, used, planned] = await Promise.all([
+    workspaceCategories(db, user.workspaceId),
+    db
+      .select({ id: transactions.categoryId, n: count() })
+      .from(transactions)
+      .where(
+        and(visibleTo(transactions, user), isNotNull(transactions.categoryId)),
+      )
+      .groupBy(transactions.categoryId),
+    db
+      .select({ id: plannedPayments.categoryId, n: count() })
+      .from(plannedPayments)
+      .where(
+        and(
+          visibleTo(plannedPayments, user),
+          isNotNull(plannedPayments.categoryId),
+        ),
+      )
+      .groupBy(plannedPayments.categoryId),
+  ]);
+  return categories.map((c) => ({
+    ...c,
+    count: used.find((u) => u.id === c.id)?.n ?? 0,
+    plannedCount: planned.find((u) => u.id === c.id)?.n ?? 0,
+  }));
+}
+
+/** Whether any of the workspace's transactions or planned payments has the category, whoever may see them. */
+export async function categoryInUse(
+  db: Db,
+  workspaceId: string,
+  id: string,
+): Promise<boolean> {
+  const [used] = await db
+    .select({ id: transactions.id })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.workspaceId, workspaceId),
+        eq(transactions.categoryId, id),
+      ),
+    )
+    .limit(1);
+  if (used) return true;
+  const [planned] = await db
+    .select({ id: plannedPayments.id })
+    .from(plannedPayments)
+    .where(
+      and(
+        eq(plannedPayments.workspaceId, workspaceId),
+        eq(plannedPayments.categoryId, id),
+      ),
+    )
+    .limit(1);
+  return planned !== undefined;
 }
 
 /**
@@ -93,7 +175,7 @@ export async function assertUsableCategory(
   categoryId: string,
   existingCategoryId?: string | null,
   kind?: CategoryKind,
-): Promise<Category> {
+): Promise<WorkspaceCategory> {
   const categories = await workspaceCategories(db, workspaceId);
   const found = categories.find(
     (c) =>

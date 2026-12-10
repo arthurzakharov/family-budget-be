@@ -267,6 +267,13 @@
       "when": 1796907977442,
       "tag": "0037_category_names",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796911354412,
+      "tag": "0038_deleted_categories",
+      "breakpoints": true
     }
   ]
 }

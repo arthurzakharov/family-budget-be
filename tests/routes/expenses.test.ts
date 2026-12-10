@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
-import type { Category, ErrorResponse } from "@/types/responses";
-import { setupWorkspace } from "@tests/helpers/api";
+import type { Category, ErrorResponse, Place } from "@/types/responses";
+import { setupWorkspace, sides } from "@tests/helpers/api";
 import { createTestDb } from "@tests/helpers/db";
 
 let db: Db;
@@ -32,6 +32,8 @@ describe("expense categories", () => {
       kind: "expense",
       names: null,
       hidden: false,
+      count: 0,
+      plannedCount: 0,
     });
     expect(after).toHaveLength(before.length + 1);
     expect(after.at(-1)).toEqual({
@@ -39,6 +41,8 @@ describe("expense categories", () => {
       kind: "income",
       names: { en: "Pocket money", ru: null },
       hidden: false,
+      count: 0,
+      plannedCount: 0,
     });
   });
 
@@ -149,6 +153,8 @@ describe("expense categories", () => {
       kind: "expense",
       names: { en: "Phone & internet", ru: "Связь" },
       hidden: true,
+      count: 0,
+      plannedCount: 0,
     });
     // Hiding alone keeps the names.
     const shown = await ws.admin.json<Category[]>(
@@ -172,6 +178,107 @@ describe("expense categories", () => {
           names: { en: "X" },
         })
       ).status,
+    ).toBe(403);
+  });
+
+  test("each counts its records; the admin deletes those no record has", async () => {
+    const ws = await setupWorkspace(db);
+    const expense = (groupId: string, categoryId: string, over = {}) => ({
+      groupId,
+      categoryId,
+      date: "2026-01-05",
+      amountCents: 1000,
+      allowDuplicate: true,
+      ...sides("expense", ws.cash.id),
+      ...over,
+    });
+    const made = await ws.admin.json<Category[]>(
+      "POST",
+      "/expenses/categories",
+      { names: { en: "Pets" }, kind: "expense" },
+      201,
+    );
+    const pets = made.at(-1)!.id;
+    await ws.contributor.json(
+      "POST",
+      "/transactions",
+      expense(ws.g1.id, "kids"),
+      201,
+    );
+    await ws.other.json(
+      "POST",
+      "/transactions",
+      expense(ws.g2.id, "kids"),
+      201,
+    );
+    await ws.contributor.json(
+      "POST",
+      "/transactions",
+      expense(ws.g1.id, "health", { place: "Pharmacy", plannedInterval: 1 }),
+      201,
+    );
+    const count = (list: Category[], id: string) => {
+      const c = list.find((cat) => cat.id === id)!;
+      return [c.count, c.plannedCount];
+    };
+    // Each sees the records of their groups; the admin all of them.
+    const byAdmin = await ws.admin.json<Category[]>(
+      "GET",
+      "/expenses/categories",
+    );
+    expect(count(byAdmin, "kids")).toEqual([2, 0]);
+    expect(count(byAdmin, "health")).toEqual([1, 1]);
+    expect(count(byAdmin, pets)).toEqual([0, 0]);
+    const byViewer = await ws.viewer.json<Category[]>(
+      "GET",
+      "/expenses/categories",
+    );
+    expect(count(byViewer, "kids")).toEqual([1, 0]);
+
+    const remove = (id: string) =>
+      ws.admin.request("DELETE", `/expenses/categories/${id}`);
+    // Used by a record (even one the deleting admin's groups lack) or a planned payment.
+    expect(await codeOf(await remove("kids"))).toBe("errors.categoryInUse");
+    expect(await codeOf(await remove("health"))).toBe("errors.categoryInUse");
+
+    // A built-in one goes from the lists, hidden or not; places stop suggesting it.
+    await ws.admin.json(
+      "POST",
+      "/expenses/places",
+      { name: "Airline", expenseCategoryId: "travel" },
+      201,
+    );
+    await ws.admin.json("PUT", "/expenses/categories/travel", { hidden: true });
+    const afterTravel = await ws.admin.json<Category[]>(
+      "DELETE",
+      "/expenses/categories/travel",
+    );
+    expect(afterTravel.some((c) => c.id === "travel")).toBe(false);
+    const [airline] = await ws.admin.json<Place[]>("GET", "/expenses/places");
+    expect(airline!.expenseCategoryId).toBeNull();
+    // It can no longer be picked.
+    expect(
+      await codeOf(
+        await ws.contributor.request(
+          "POST",
+          "/transactions",
+          expense(ws.g1.id, "travel"),
+        ),
+      ),
+    ).toBe("errors.category");
+
+    // A custom one is deleted outright.
+    const afterPets = await ws.admin.json<Category[]>(
+      "DELETE",
+      `/expenses/categories/${pets}`,
+    );
+    expect(afterPets.some((c) => c.id === pets)).toBe(false);
+    expect(afterPets).toHaveLength(byAdmin.length - 2);
+
+    expect((await remove("travel")).status).toBe(404);
+    expect(
+      (await ws.contributor.request("DELETE", "/expenses/categories/bonus"))
+        .status,
     ).toBe(403);
   });
 });

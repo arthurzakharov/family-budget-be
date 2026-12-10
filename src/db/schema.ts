@@ -108,6 +108,11 @@ export const workspaces = pgTable("workspaces", {
     .array()
     .notNull()
     .default(sql`'{}'::text[]`),
+  /** Built-in category ids the admin deleted: they are no longer listed (custom ones are deleted outright). */
+  deletedCategories: text()
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
   /** What total wealth adds up by default (see `WealthSettings`); every part at first. */
   wealthParts: text()
     .array()

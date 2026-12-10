@@ -329,6 +329,10 @@ export type Category = {
   names: CategoryNames | null;
   /** Hidden categories cannot be picked for new entries; old entries keep them. */
   hidden: boolean;
+  /** How many transactions have it, of those the user may see. */
+  count: number;
+  /** How many planned payments have it, of those the user may see. */
+  plannedCount: number;
 };
 
 /**

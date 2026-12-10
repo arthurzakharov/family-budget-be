@@ -1,0 +1,1 @@
+ALTER TABLE "workspaces" ADD COLUMN "deleted_categories" text[] DEFAULT '{}'::text[] NOT NULL;

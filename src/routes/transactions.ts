@@ -11,7 +11,7 @@ import {
 } from "@/db/schema";
 import { ApiError } from "@/errors";
 import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
-import { assertUsableCategory } from "@/lib/categories";
+import { assertUsableCategory, type WorkspaceCategory } from "@/lib/categories";
 import { recordCurrency } from "@/lib/currencies";
 import { momentOf } from "@/lib/dates";
 import { findLikeEntries } from "@/lib/lookalikes";
@@ -34,7 +34,6 @@ import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
 import type {
   AccountPurpose,
-  Category,
   CurrencyCode,
   Transaction,
   TransactionKind,
@@ -225,7 +224,7 @@ export function createTransactionRoutes({ db }: TransactionRoutesParams) {
     user: CurrentUser,
     body: TransactionBody,
     existing?: { categoryId: string | null },
-  ): Promise<{ currency: CurrencyCode; category: Category | null }> {
+  ): Promise<{ currency: CurrencyCode; category: WorkspaceCategory | null }> {
     await assertUsableGroup(db, user, body.groupId);
     // Without rates yet, money cannot change currency on the way.
     const currency = await recordCurrency(db, {
@@ -254,7 +253,7 @@ export function createTransactionRoutes({ db }: TransactionRoutesParams) {
   async function resolvePlace(
     user: CurrentUser,
     body: TransactionBody,
-    category: Category | null,
+    category: WorkspaceCategory | null,
   ): Promise<string | null> {
     if (category === null) return null;
     const placeId = await placeIdFor(db, user.workspaceId, body.place);
