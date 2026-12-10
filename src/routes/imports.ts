@@ -12,7 +12,11 @@ import {
   findPendingTransfers,
 } from "@/lib/lookalikes";
 import { fillUncategorized, placeIdFor } from "@/lib/places";
-import { planMatcher } from "@/lib/planned-payments";
+import {
+  adoptMandates,
+  followAmounts,
+  planMatcher,
+} from "@/lib/planned-payments";
 import * as Schemas from "@/lib/schemas";
 import { listWorkspaceUsers, type CurrentUser } from "@/lib/sessions";
 import {
@@ -546,6 +550,23 @@ export function createImportRoutes(db: Db) {
         }
       }
 
+      // Rows imported before learn their mandate (kept since migration 0036),
+      // and planned payments made from them take it up.
+      for (const r of statement.rows) {
+        if (r.mandate === null) continue;
+        await db
+          .update(transactions)
+          .set({ mandateReference: r.mandate })
+          .where(
+            and(
+              eq(transactions.workspaceId, user.workspaceId),
+              eq(transactions.importKey, r.key),
+              isNull(transactions.mandateReference),
+            ),
+          );
+      }
+      await adoptMandates(db, user.workspaceId);
+
       // Rows that are a planned payment's occurrence (see `PlannedPayment`) link to it.
       const planOf = await planMatcher(db, user.workspaceId);
       const { added, completed } = await db.transaction(async (tx) => {
@@ -576,6 +597,7 @@ export function createImportRoutes(db: Db) {
                 ...rowMoments(r),
               }),
               ...balanceDateOf(r),
+              ...(r.mandate !== null && { mandateReference: r.mandate }),
             })
             .where(eq(transactions.id, match.id));
         }
@@ -611,8 +633,10 @@ export function createImportRoutes(db: Db) {
                         toPurpose: sides.toPurpose ?? null,
                         ...money,
                         date: r.date,
+                        mandateReference: r.mandate,
                       }),
                       importKey: r.key,
+                      mandateReference: r.mandate,
                       pending: r.pending,
                       ...rowMoments(r),
                     };
@@ -626,6 +650,19 @@ export function createImportRoutes(db: Db) {
                 });
         return { added, completed };
       });
+
+      // Plans newly linked to a mandate take it up; a contract's new price is followed.
+      const linked = [
+        ...new Set(
+          added.flatMap((t) =>
+            t.plannedPaymentId === null ? [] : [t.plannedPaymentId],
+          ),
+        ),
+      ];
+      if (linked.length > 0) {
+        await adoptMandates(db, user.workspaceId);
+        await followAmounts(db, user.workspaceId, linked);
+      }
 
       // The new income and expenses take their places' categories.
       const ids = added.filter((t) => t.kind !== "transfer").map((t) => t.id);

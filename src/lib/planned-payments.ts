@@ -1,4 +1,13 @@
-import { and, eq, inArray, isNotNull, isNull, min } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  min,
+  sql,
+} from "drizzle-orm";
 import type { Db } from "@/db/client";
 import {
   plannedPaymentAmounts,
@@ -37,7 +46,23 @@ export type Plan = PlanSides &
     id: string;
     amountCents: number;
     amountChanges: PlannedAmountChange[];
+    mandateReference: string | null;
   };
+
+/**
+ * A transaction as far as matching goes: its money, amount and day, and the
+ * direct debit mandate it was taken under (`null` or left out without one).
+ */
+export type Candidate = PlanSides & {
+  amountCents: number;
+  date: string;
+  mandateReference?: string | null;
+};
+
+/** Whether the plan and the transaction name the same direct debit mandate. */
+const sameMandate = (plan: Plan, t: Candidate): boolean =>
+  plan.mandateReference !== null &&
+  plan.mandateReference === (t.mandateReference ?? null);
 
 const SIDE_KEYS = [
   "fromAccountId",
@@ -60,14 +85,30 @@ export const amountOn = (
   plan.amountChanges.findLast((c) => c.fromDate <= date)?.amountCents ??
   plan.amountCents;
 
-/** Whether a transaction of `date` is an occurrence of the plan: its money, its amount that day, within its periods. */
-export const isOccurrence = (
-  plan: Plan,
-  t: PlanSides & { amountCents: number; date: string },
-): boolean =>
-  sameSides(plan, t) &&
-  covers(plan, t.date) &&
-  amountOn(plan, t.date) === t.amountCents;
+/**
+ * Whether a transaction of `date` is an occurrence of the plan: its money,
+ * within its periods, and either its mandate (when both name one: any
+ * amount, as a contract's price may change) or else its amount that day.
+ */
+export const isOccurrence = (plan: Plan, t: Candidate): boolean => {
+  if (!sameSides(plan, t) || !covers(plan, t.date)) return false;
+  if (plan.mandateReference !== null && (t.mandateReference ?? null) !== null) {
+    return sameMandate(plan, t);
+  }
+  return amountOn(plan, t.date) === t.amountCents;
+};
+
+/**
+ * The first of `plans` that `t` is an occurrence of and that `ok` allows:
+ * one of its mandate before one that only has its amount.
+ */
+export const findPlan = <P extends Plan>(
+  plans: P[],
+  t: Candidate,
+  ok: (plan: P) => boolean = () => true,
+): P | undefined =>
+  plans.find((p) => sameMandate(p, t) && isOccurrence(p, t) && ok(p)) ??
+  plans.find((p) => isOccurrence(p, t) && ok(p));
 
 export const planColumns = {
   id: plannedPayments.id,
@@ -82,6 +123,7 @@ export const planColumns = {
   placeId: plannedPayments.placeId,
   amountCents: plannedPayments.amountCents,
   currency: plannedPayments.currency,
+  mandateReference: plannedPayments.mandateReference,
 };
 
 /** The amount changes of each planned payment, by date. */
@@ -187,18 +229,14 @@ export const plannedLinks = (
 export async function planMatcher(
   db: Db,
   workspaceId: string,
-): Promise<
-  (t: PlanSides & { amountCents: number; date: string }) => string | null
-> {
+): Promise<(t: Candidate) => string | null> {
   const [plans, links] = await Promise.all([
     workspacePlans(db, workspaceId),
     plannedLinks(db, workspaceId),
   ]);
   const filled = filledPeriods(plans, links);
   return (t) => {
-    const plan = plans.find(
-      (p) => isOccurrence(p, t) && !filled.has(periodKey(p, t.date)),
-    );
+    const plan = findPlan(plans, t, (p) => !filled.has(periodKey(p, t.date)));
     if (!plan) return null;
     filled.add(periodKey(plan, t.date));
     return plan.id;
@@ -231,6 +269,7 @@ export async function linkMatching(
       placeId: transactions.placeId,
       amountCents: transactions.amountCents,
       currency: transactions.currency,
+      mandateReference: transactions.mandateReference,
     })
     .from(transactions)
     .where(eq(transactions.workspaceId, workspaceId))
@@ -256,6 +295,88 @@ export async function linkMatching(
       .where(
         and(eq(transactions.id, r.id), isNull(transactions.plannedPaymentId)),
       );
+  }
+  await followAmounts(db, workspaceId, [plan.id]);
+}
+
+/**
+ * Gives the workspace's planned payments without a mandate the one their
+ * linked transactions were taken under, when those name exactly one and no
+ * other planned payment has it already (e.g. once a statement imported
+ * before mandates were kept is imported again).
+ */
+export async function adoptMandates(
+  db: Db,
+  workspaceId: string,
+): Promise<void> {
+  await db.execute(sql`
+    update ${plannedPayments} p
+    set mandate_reference = m.mandate
+    from (
+      select planned_payment_id as id, min(mandate_reference) as mandate
+      from ${transactions}
+      where workspace_id = ${workspaceId}
+        and planned_payment_id is not null
+        and mandate_reference is not null
+      group by planned_payment_id
+      having count(distinct mandate_reference) = 1
+    ) m
+    where p.id = m.id
+      and p.workspace_id = ${workspaceId}
+      and p.mandate_reference is null
+      and not exists (
+        select 1 from ${plannedPayments} o
+        where o.workspace_id = p.workspace_id and o.mandate_reference = m.mandate
+      )
+  `);
+}
+
+/**
+ * A planned payment with a mandate takes its latest linked transaction's
+ * amount from that day on when it differs (the contract's price changed):
+ * earlier periods keep theirs, and other contracts with the same payee are
+ * not touched. Older transactions imported later change nothing.
+ */
+export async function followAmounts(
+  db: Db,
+  workspaceId: string,
+  planIds: string[],
+): Promise<void> {
+  const plans = (await workspacePlans(db, workspaceId)).filter(
+    (p) => planIds.includes(p.id) && p.mandateReference !== null,
+  );
+  for (const plan of plans) {
+    const [latest] = await db
+      .select({
+        date: transactions.date,
+        amountCents: transactions.amountCents,
+      })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.plannedPaymentId, plan.id),
+          eq(transactions.mandateReference, plan.mandateReference!),
+        ),
+      )
+      .orderBy(desc(transactions.date))
+      .limit(1);
+    if (!latest || amountOn(plan, latest.date) === latest.amountCents) {
+      continue;
+    }
+    await db
+      .insert(plannedPaymentAmounts)
+      .values({
+        plannedPaymentId: plan.id,
+        fromDate: latest.date,
+        amountCents: latest.amountCents,
+      })
+      .onConflictDoUpdate({
+        target: [
+          plannedPaymentAmounts.plannedPaymentId,
+          plannedPaymentAmounts.fromDate,
+        ],
+        set: { amountCents: latest.amountCents },
+      });
   }
 }
 

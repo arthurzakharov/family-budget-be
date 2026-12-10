@@ -598,6 +598,7 @@ describe("transfers", () => {
       categoryId: null,
       placeId: null,
       plannedPaymentId: null,
+      mandateReference: null,
       startedAt: "2026-02-01 12:00:00",
       completedAt: "2026-02-01 12:00:00",
       hasTime: false,

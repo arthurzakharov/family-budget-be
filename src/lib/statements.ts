@@ -46,6 +46,12 @@ export type StatementRow = {
    */
   counterpartIban: string | null;
   /**
+   * The SEPA direct debit mandate the row was taken under (Sparkasse's
+   * "Mandatsreferenz"): the same for every debit of one contract, so it tells
+   * apart two contracts with one payee; `null` when the row does not say.
+   */
+  mandate: string | null;
+  /**
    * The day the account's balance moved, as the bank counts it, `YYYY-MM-DD`;
    * `null`: not yet (a pending row the bank leaves out of the balance until it
    * is booked).
@@ -160,6 +166,7 @@ const revolut: Format = {
       crypto: row.Type === "REVX_TRANSFER",
       pending,
       counterpartIban: null,
+      mandate: null,
       balanceDate: (row["Started Date"] || date).slice(0, 10),
       startedAt: toMoment(row["Started Date"]),
       completedAt: toMoment(row["Completed Date"]),
@@ -236,6 +243,7 @@ const sparkasse: Format = {
       crypto: false,
       pending,
       counterpartIban: toIban(row["Kontonummer/IBAN"]),
+      mandate: (row.Mandatsreferenz ?? "").trim().slice(0, 35) || null,
       balanceDate: pending ? null : booked,
       startedAt: sent ? `${date} ${sent[4]}:${sent[5]}:00` : null,
       completedAt: null,

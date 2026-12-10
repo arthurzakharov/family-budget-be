@@ -17,8 +17,9 @@ import { momentOf } from "@/lib/dates";
 import { findLikeEntries } from "@/lib/lookalikes";
 import { placeIdFor, rememberCategory } from "@/lib/places";
 import {
+  adoptMandates,
   amountOn,
-  isOccurrence,
+  findPlan,
   linkMatching,
   planMatcher,
   sameSides,
@@ -181,6 +182,7 @@ export const transactionColumns = {
   categoryId: transactions.categoryId,
   placeId: transactions.placeId,
   plannedPaymentId: transactions.plannedPaymentId,
+  mandateReference: transactions.mandateReference,
   startedAt: transactions.startedAt,
   completedAt: transactions.completedAt,
   hasTime: transactions.hasTime,
@@ -342,11 +344,22 @@ export function createTransactionRoutes({ db }: TransactionRoutesParams) {
       return saved;
     }
     const plans = await workspacePlans(db, user.workspaceId);
+    // A new price falls back to a plan moving the same money, never to one of
+    // another mandate (another contract with the same payee); its own first.
+    const sameContract = (p: (typeof plans)[number]) =>
+      sameSides(p, saved) &&
+      covers(p, saved.date) &&
+      (p.mandateReference === null ||
+        saved.mandateReference === null ||
+        p.mandateReference === saved.mandateReference);
     const plan =
       plans.find((p) => p.id === saved.plannedPaymentId) ??
-      plans.find((p) => isOccurrence(p, saved)) ??
+      findPlan(plans, saved) ??
       (body.plannedFromHere
-        ? plans.find((p) => sameSides(p, saved) && covers(p, saved.date))
+        ? (plans.find(
+            (p) =>
+              sameContract(p) && p.mandateReference === saved.mandateReference,
+          ) ?? plans.find(sameContract))
         : undefined);
     let id: string;
     if (plan) {
@@ -398,6 +411,7 @@ export function createTransactionRoutes({ db }: TransactionRoutesParams) {
           toPurpose: saved.toPurpose,
           placeId: saved.placeId,
           categoryId: saved.categoryId,
+          mandateReference: saved.mandateReference,
           amountCents: saved.amountCents,
           currency: saved.currency,
           note: saved.note,
@@ -426,6 +440,7 @@ export function createTransactionRoutes({ db }: TransactionRoutesParams) {
         .set({ plannedPaymentId: id })
         .where(eq(transactions.id, saved.id));
     }
+    await adoptMandates(db, user.workspaceId);
     await linkMatching(db, user.workspaceId, id);
     return findTransaction(user, saved.id);
   }

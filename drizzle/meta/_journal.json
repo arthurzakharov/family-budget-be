@@ -253,6 +253,20 @@
       "when": 1796838173949,
       "tag": "0035_planned_amounts",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796907062504,
+      "tag": "0036_mandate_references",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796907977442,
+      "tag": "0037_category_names",
+      "breakpoints": true
     }
   ]
 }

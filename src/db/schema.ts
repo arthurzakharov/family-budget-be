@@ -279,10 +279,16 @@ export const expenseCategories = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     kind: categoryKind().notNull(),
-    name: varchar({ length: 100 }).notNull(),
+    /** Its name in each language the app speaks; `null` where the admin gave none (another one's is shown). At least one is given. */
+    nameEn: varchar({ length: 100 }),
+    nameRu: varchar({ length: 100 }),
     createdAt: createdAt(),
   },
   (table) => [
+    check(
+      "expense_categories_some_name",
+      sql`${table.nameEn} is not null or ${table.nameRu} is not null`,
+    ),
     index("expense_categories_workspace_id_idx").on(table.workspaceId),
   ],
 );
@@ -438,6 +444,13 @@ export const plannedPayments = pgTable(
     placeId: uuid().references(() => places.id, { onDelete: "set null" }),
     /** Income and expenses: their category; `null` for transfers. */
     categoryId: varchar({ length: 64 }),
+    /**
+     * The SEPA direct debit mandate its occurrences are taken under (see
+     * `transactions.mandateReference`); `null` when it has none. With one,
+     * a transaction of that mandate is its occurrence whatever the amount,
+     * so two contracts with one payee stay apart and a new price follows.
+     */
+    mandateReference: varchar({ length: 35 }),
     amountCents: integer().notNull(),
     /** The accounts' currency. */
     currency: currency(),
@@ -559,6 +572,11 @@ export const transactions = pgTable(
     }),
     /** A fingerprint of the statement row it was imported from; `null` for others. */
     importKey: varchar({ length: 64 }),
+    /**
+     * The SEPA direct debit mandate (Mandatsreferenz) the statement row names:
+     * one per contract with the payee, the same every time; `null` without one.
+     */
+    mandateReference: varchar({ length: 35 }),
     /**
      * When the payment started and when it was completed (local time; a bank
      * may take the money later). Transactions added by hand and made by

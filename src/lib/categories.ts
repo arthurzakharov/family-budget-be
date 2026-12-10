@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { expenseCategories, workspaces } from "@/db/schema";
 import { ApiError } from "@/errors";
-import type { Category, CategoryKind } from "@/types/responses";
+import type { Category, CategoryKind, CategoryNames } from "@/types/responses";
 
 /** Categories every workspace starts with. Their names are translations (`category.<id>`). */
 export const BUILT_IN_CATEGORIES: { id: string; kind: CategoryKind }[] = [
@@ -34,7 +34,7 @@ export const BUILT_IN_CATEGORIES: { id: string; kind: CategoryKind }[] = [
 
 type AllCategoriesParams = {
   /** Categories the admin created. */
-  custom: { id: string; kind: CategoryKind; name: string }[];
+  custom: { id: string; kind: CategoryKind; names: CategoryNames }[];
   /** Ids of hidden categories. */
   hidden: string[];
 };
@@ -45,8 +45,8 @@ export function allCategories({
   hidden,
 }: AllCategoriesParams): Category[] {
   return [
-    ...BUILT_IN_CATEGORIES.map((c) => ({ ...c, name: null })),
-    ...custom.map(({ id, kind, name }) => ({ id, kind, name })),
+    ...BUILT_IN_CATEGORIES.map((c) => ({ ...c, names: null })),
+    ...custom.map(({ id, kind, names }) => ({ id, kind, names })),
   ].map((c) => ({ ...c, hidden: hidden.includes(c.id) }));
 }
 
@@ -64,13 +64,21 @@ export async function workspaceCategories(
       .select({
         id: expenseCategories.id,
         kind: expenseCategories.kind,
-        name: expenseCategories.name,
+        en: expenseCategories.nameEn,
+        ru: expenseCategories.nameRu,
       })
       .from(expenseCategories)
       .where(eq(expenseCategories.workspaceId, workspaceId))
       .orderBy(expenseCategories.createdAt, expenseCategories.id),
   ]);
-  return allCategories({ custom, hidden: workspace!.hidden });
+  return allCategories({
+    custom: custom.map(({ id, kind, en, ru }) => ({
+      id,
+      kind,
+      names: { en, ru },
+    })),
+    hidden: workspace!.hidden,
+  });
 }
 
 /**

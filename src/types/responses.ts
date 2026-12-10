@@ -315,11 +315,18 @@ export type CryptoMatch = {
 export type CategoryKind = "expense" | "income";
 
 /** An expense or income category, built-in or created by the admin. */
+/** A custom category's name in each language the app speaks; `null` where none is given (at least one is). */
+export type CategoryNames = { en: string | null; ru: string | null };
+
 export type Category = {
   id: string;
   kind: CategoryKind;
-  /** `null` for built-in categories, whose name is a translation (`category.<id>`). */
-  name: string | null;
+  /**
+   * A custom category's names, as the admin gave them: a language without
+   * one shows another's. `null` for built-in categories, whose name is a
+   * translation (`category.<id>`).
+   */
+  names: CategoryNames | null;
   /** Hidden categories cannot be picked for new entries; old entries keep them. */
   hidden: boolean;
 };
@@ -593,6 +600,12 @@ export type Transaction = GroupRecord & {
   /** The planned payment it is an occurrence of (see `PlannedPayment`); `null` for others. */
   plannedPaymentId: string | null;
   /**
+   * The SEPA direct debit mandate (Mandatsreferenz) its bank statement row
+   * names: one per contract with the payee; `null` without one (e.g. added
+   * by hand).
+   */
+  mandateReference: string | null;
+  /**
    * When the payment started and when it was completed, `YYYY-MM-DD HH:MM:SS`
    * in local time (a bank may take the money later than it was spent).
    * Transactions added by hand or made by planned payments have the same
@@ -614,8 +627,8 @@ export type IntervalMonths = 1 | 3 | 4 | 6 | 12;
  * A transaction that repeats every `intervalMonths` months: a phantom the
  * budget counts on. It is made by marking a transaction as planned, and
  * makes no transactions itself; a real transaction of a period that matches
- * it (same kind, sides, place and currency, and its amount on that day; any
- * day of the period) links to it instead (`Transaction.plannedPaymentId`),
+ * it (same kind, sides, place and currency, and its mandate or else its
+ * amount on that day; any day of the period) links to it instead (`Transaction.plannedPaymentId`),
  * whether added by hand, imported or marked. A period is `intervalMonths`
  * calendar months counted from the anchor's month: for a monthly one, each
  * month. Its amount may change over time (`amountChanges`), so earlier
@@ -636,6 +649,15 @@ export type PlannedPayment = {
   placeId: string | null;
   /** Income and expenses: the category (`null` while it has none); `null` for transfers. */
   categoryId: string | null;
+  /**
+   * The direct debit mandate its occurrences are taken under (see
+   * `Transaction.mandateReference`), from the transaction it was made from
+   * or the ones linked to it; `null` without one. With one, a transaction of
+   * that mandate is its occurrence whatever the amount, and the latest one's
+   * amount becomes its own from that day (`amountChanges`): two contracts
+   * with one payee stay apart, and each follows its own price.
+   */
+  mandateReference: string | null;
   /** Positive, in cents of `currency`: the amount until its first change (`amountChanges`). */
   amountCents: number;
   /** Later amounts, by date: from `fromDate` on (until the next change) it is `amountCents`. */

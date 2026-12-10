@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { Db } from "@/db/client";
+import { plannedPayments, transactions } from "@/db/schema";
 import type {
+  Account,
   ErrorResponse,
   ImportResult,
   PlannedPayment,
@@ -503,6 +505,164 @@ describe("planned payments", () => {
         (u) => u.date,
       ),
     ).toEqual(["2026-01-05", "2026-02-05"]);
+  });
+
+  test("two contracts with one payee stay apart by their mandates, and each follows its own price", async () => {
+    const ws = await setupWorkspace(db);
+    const OWN = "DE30100000001111111111";
+    const bank = await ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      { name: "Sparkasse", kind: "bank", iban: OWN },
+      201,
+    );
+    const PAYEE = "ALLIANZ VERSICHERUNGS-AG MUNCHEN";
+    const HOUSEHOLD = "SA01A000000085011897";
+    const LIABILITY = "SA01A000000085008595";
+    const debit = (booked: string, mandate: string, amount: string) => [
+      OWN,
+      booked,
+      "FOLGELASTSCHRIFT",
+      `Vertrag ${mandate}`,
+      mandate,
+      PAYEE,
+      "DE70700500000004306142",
+      amount,
+      "EUR",
+      "Umsatz gebucht",
+    ];
+    const importRows = (...rows: string[][]) => {
+      const lines = [
+        [
+          "Auftragskonto",
+          "Buchungstag",
+          "Buchungstext",
+          "Verwendungszweck",
+          "Mandatsreferenz",
+          "Beguenstigter/Zahlungspflichtiger",
+          "Kontonummer/IBAN",
+          "Betrag",
+          "Waehrung",
+          "Info",
+        ],
+        ...rows,
+      ].map((r) => r.map((f) => `"${f}"`).join(";"));
+      const data = new FormData();
+      data.append("file", new File([lines.join("\r\n")], "umsaetze.csv"));
+      data.append("accountId", bank.id);
+      return ws.contributor.json<ImportResult>("POST", "/imports", data, 201);
+    };
+    const november = [
+      debit("02.11.26", HOUSEHOLD, "-10,93"),
+      debit("02.11.26", LIABILITY, "-7,74"),
+    ];
+    await importRows(...november);
+    const imported = await ws.contributor.json<Transaction[]>(
+      "GET",
+      "/transactions",
+    );
+    expect(imported.map((t) => [t.amountCents, t.mandateReference])).toEqual(
+      expect.arrayContaining([
+        [1093, HOUSEHOLD],
+        [774, LIABILITY],
+      ]),
+    );
+    for (const t of imported) {
+      await edit(ws.contributor, t.id, {
+        groupId: ws.g1.id,
+        categoryId: "insurance",
+        date: t.date,
+        amountCents: t.amountCents,
+        place: PAYEE,
+        ...sides("expense", bank.id),
+        plannedInterval: 1,
+      });
+    }
+    const planOf = async (mandate: string) =>
+      (await plansOf(ws.viewer)).find((p) => p.mandateReference === mandate)!;
+    const household = await planOf(HOUSEHOLD);
+    const liability = await planOf(LIABILITY);
+    expect([household.amountCents, liability.amountCents]).toEqual([1093, 774]);
+
+    // December: the liability insurance costs more; it still is its own.
+    const december = [
+      debit("01.12.26", HOUSEHOLD, "-10,93"),
+      debit("01.12.26", LIABILITY, "-8,74"),
+    ];
+    expect(await importRows(...november, ...december)).toMatchObject({
+      added: 2,
+      planned: 2,
+    });
+    expect(await planOf(LIABILITY)).toMatchObject({
+      id: liability.id,
+      amountCents: 774,
+      amountChanges: [{ fromDate: "2026-12-01", amountCents: 874 }],
+      count: 2,
+    });
+    expect(await planOf(HOUSEHOLD)).toMatchObject({
+      id: household.id,
+      amountChanges: [],
+      count: 2,
+    });
+    expect(
+      (await upcoming(ws.viewer, "2026-11-01", "2027-01-31")).map((u) => [
+        u.plannedPaymentId,
+        u.amountCents,
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        [household.id, 1093],
+        [liability.id, 874],
+      ]),
+    );
+    expect(await upcoming(ws.viewer, "2026-11-01", "2026-12-31")).toEqual([]);
+
+    // A third contract with the payee is none of theirs, even marked as a new price.
+    const ACCIDENT = "SA01A000000085099999";
+    await importRows(debit("04.01.27", ACCIDENT, "-5,00"));
+    const accident = (
+      await ws.contributor.json<Transaction[]>("GET", "/transactions")
+    ).find((t) => t.mandateReference === ACCIDENT)!;
+    expect(accident.plannedPaymentId).toBeNull();
+    const own = await edit(ws.contributor, accident.id, {
+      groupId: ws.g1.id,
+      categoryId: "insurance",
+      date: accident.date,
+      amountCents: 500,
+      place: PAYEE,
+      ...sides("expense", bank.id),
+      plannedInterval: 1,
+      plannedFromHere: true,
+    });
+    expect([household.id, liability.id]).not.toContain(own.plannedPaymentId);
+    expect(await planOf(ACCIDENT)).toMatchObject({
+      id: own.plannedPaymentId,
+      amountCents: 500,
+    });
+    expect((await planOf(HOUSEHOLD)).amountChanges).toEqual([]);
+
+    // One added by hand names no mandate: a new price goes to a plan moving its money.
+    const byHand = await add(ws.contributor, {
+      groupId: ws.g1.id,
+      categoryId: "insurance",
+      date: "2027-02-01",
+      amountCents: 1193,
+      place: PAYEE,
+      ...sides("expense", bank.id),
+      plannedInterval: 1,
+      plannedFromHere: true,
+    });
+    expect([household.id, liability.id]).toContain(byHand.plannedPaymentId!);
+
+    // Planned payments made before mandates were kept take them up when the
+    // statement is imported again.
+    await db.update(transactions).set({ mandateReference: null });
+    await db.update(plannedPayments).set({ mandateReference: null });
+    expect(await importRows(...november, ...december)).toMatchObject({
+      added: 0,
+    });
+    expect((await planOf(HOUSEHOLD)).id).toBe(household.id);
+    expect((await planOf(LIABILITY)).id).toBe(liability.id);
   });
 
   test("the interval is validated", async () => {

@@ -83,6 +83,7 @@ const columns = {
   toPurpose: plannedPayments.toPurpose,
   placeId: plannedPayments.placeId,
   categoryId: plannedPayments.categoryId,
+  mandateReference: plannedPayments.mandateReference,
   amountCents: plannedPayments.amountCents,
   currency: plannedPayments.currency,
   note: plannedPayments.note,

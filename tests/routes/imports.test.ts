@@ -207,6 +207,7 @@ describe("statement imports", () => {
         note: "",
         placeId: placeOf("rewe"),
         plannedPaymentId: null,
+        mandateReference: null,
         startedAt: "2026-11-01 10:00:00",
         completedAt: "2026-11-02 09:00:00",
         hasTime: true,
@@ -594,6 +595,7 @@ describe("statement imports", () => {
         categoryId: null,
         placeId: null,
         plannedPaymentId: null,
+        mandateReference: null,
         // Transfers keep the statement's moments too.
         startedAt: "2026-11-06 10:00:00",
         completedAt: "2026-11-06 10:00:00",
