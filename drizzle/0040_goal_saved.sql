@@ -1,0 +1,1 @@
+ALTER TABLE "savings_goals" ADD COLUMN "saved" boolean DEFAULT false NOT NULL;

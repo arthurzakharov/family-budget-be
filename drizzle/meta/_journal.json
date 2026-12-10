@@ -281,6 +281,13 @@
       "when": 1796930037062,
       "tag": "0039_spread_monthly",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796936562493,
+      "tag": "0040_goal_saved",
+      "breakpoints": true
     }
   ]
 }

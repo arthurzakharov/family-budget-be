@@ -729,6 +729,8 @@ export const savingsGoals = pgTable(
       .references(() => groups.id, { onDelete: "cascade" }),
     month: varchar({ length: 7 }).notNull(),
     amountCents: integer().notNull(),
+    /** Already moved to savings this month; a month keeping an earlier goal is not. */
+    saved: boolean().notNull().default(false),
     userId: uuid().references(() => users.id, { onDelete: "set null" }),
     updatedAt: updatedAt(),
   },

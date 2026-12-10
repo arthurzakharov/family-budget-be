@@ -729,4 +729,6 @@ export type SavingsGoal = {
   month: string;
   /** Zero or positive, in euro cents. */
   amountCents: number;
+  /** Already moved to savings this month (only ever this month's own goal). */
+  saved: boolean;
 };

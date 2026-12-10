@@ -818,11 +818,49 @@ describe("savings goals", () => {
     });
 
     expect(await ws.viewer.json<SavingsGoal[]>("GET", "/budget/goals")).toEqual(
-      [{ groupId: ws.g1.id, month: "2026-03", amountCents: 60000 }],
+      [
+        {
+          groupId: ws.g1.id,
+          month: "2026-03",
+          amountCents: 60000,
+          saved: false,
+        },
+      ],
     );
+    // Marked as moved to savings; changing the amount alone keeps the mark.
+    const saved = await ws.contributor.json<SavingsGoal>(
+      "PUT",
+      "/budget/goals",
+      {
+        groupId: ws.g1.id,
+        month: "2026-03",
+        amountCents: 60000,
+        saved: true,
+      },
+    );
+    expect(saved.saved).toBe(true);
+    expect(
+      (
+        await ws.contributor.json<SavingsGoal>("PUT", "/budget/goals", {
+          groupId: ws.g1.id,
+          month: "2026-03",
+          amountCents: 70000,
+        })
+      ).saved,
+    ).toBe(true);
+    expect(
+      (
+        await ws.contributor.json<SavingsGoal>("PUT", "/budget/goals", {
+          groupId: ws.g1.id,
+          month: "2026-05",
+          amountCents: 1,
+          saved: true,
+        })
+      ).saved,
+    ).toBe(true);
     expect(
       await ws.admin.json<SavingsGoal[]>("GET", "/budget/goals"),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
 
     const bad = await ws.contributor.request("PUT", "/budget/goals", {
       groupId: ws.g2.id,
