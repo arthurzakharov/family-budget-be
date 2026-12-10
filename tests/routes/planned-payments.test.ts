@@ -665,6 +665,110 @@ describe("planned payments", () => {
     expect((await planOf(LIABILITY)).id).toBe(liability.id);
   });
 
+  test("the admin adds one by hand, before any transaction of it", async () => {
+    const ws = await setupWorkspace(db);
+    const create = (who: Browser, body: object) =>
+      who.request("POST", "/expenses/planned", body);
+    const swimming = {
+      groupId: ws.g1.id,
+      ...sides("expense", ws.cash.id),
+      categoryId: "kids",
+      place: "Schwimmschule",
+      amountCents: 12000,
+      note: "Swimming",
+      anchorDate: "2027-02-15",
+      intervalMonths: 6,
+    };
+    const res = await create(ws.admin, swimming);
+    expect(res.status).toBe(201);
+    const made = (await res.json()) as PlannedPayment;
+    expect(made).toMatchObject({
+      userId: ws.users.admin.id,
+      groupId: ws.g1.id,
+      kind: "expense",
+      ...sides("expense", ws.cash.id),
+      placeId: expect.any(String),
+      categoryId: "kids",
+      mandateReference: null,
+      amountCents: 12000,
+      amountChanges: [],
+      currency: "EUR",
+      note: "Swimming",
+      anchorDate: "2027-02-15",
+      startDate: "2027-02-15",
+      intervalMonths: 6,
+      endDate: null,
+      lastDate: null,
+      count: 0,
+    });
+    // Expected from its first due day on, every half year; nothing before.
+    expect(
+      (await upcoming(ws.viewer, "2026-01-01", "2027-12-31")).map((u) => [
+        u.date,
+        u.amountCents,
+      ]),
+    ).toEqual([
+      ["2027-02-15", 12000],
+      ["2027-08-15", 12000],
+    ]);
+
+    // A transaction of a period it covers, already there, links to it.
+    await add(
+      ws.contributor,
+      fee(ws, "2027-01-03", { place: "Strom", amountCents: 6000 }),
+    );
+    const power = (await (
+      await create(ws.admin, {
+        ...swimming,
+        categoryId: "utilities",
+        place: "Strom",
+        amountCents: 6000,
+        note: "",
+        anchorDate: "2026-12-01",
+        intervalMonths: 1,
+        endDate: "2027-06-30",
+      })
+    ).json()) as PlannedPayment;
+    expect(power).toMatchObject({ count: 1, lastDate: "2027-01-03" });
+
+    // A transfer needs no category.
+    const bank = await ws.admin.json<Account>(
+      "POST",
+      "/expenses/accounts",
+      { name: "Bank", kind: "bank" },
+      201,
+    );
+    const toDeposit = await create(ws.admin, {
+      groupId: ws.g1.id,
+      fromAccountId: ws.cash.id,
+      fromPurpose: "current",
+      toAccountId: bank.id,
+      toPurpose: "current",
+      amountCents: 5000,
+      anchorDate: "2027-01-01",
+      intervalMonths: 1,
+    });
+    expect(toDeposit.status).toBe(201);
+    expect(await toDeposit.json()).toMatchObject({
+      kind: "transfer",
+      placeId: null,
+      categoryId: null,
+    });
+
+    expect(
+      await codeOf(
+        await create(ws.admin, { ...swimming, endDate: "2027-01-31" }),
+      ),
+    ).toBe("errors.endDate");
+    expect(
+      await codeOf(await create(ws.admin, { ...swimming, categoryId: null })),
+    ).toBe("errors.category");
+    expect(
+      await codeOf(await create(ws.admin, { ...swimming, intervalMonths: 2 })),
+    ).toBe("errors.interval");
+    expect((await create(ws.contributor, swimming)).status).toBe(403);
+  });
+
   test("the interval is validated", async () => {
     const ws = await setupWorkspace(db);
     const res = await ws.contributor.request("POST", "/transactions", {

@@ -3,19 +3,16 @@ import { and, eq, ne, sum } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
 import {
-  accountPurpose,
   etfAllocations,
   plannedPaymentAmounts,
   plannedPayments,
   transactions,
 } from "@/db/schema";
 import { ApiError } from "@/errors";
-import { assertUsableGroup, chosenUserId, recordId } from "@/lib/access";
-import { assertUsableCategory, type WorkspaceCategory } from "@/lib/categories";
-import { recordCurrency } from "@/lib/currencies";
+import { chosenUserId, recordId } from "@/lib/access";
+import type { WorkspaceCategory } from "@/lib/categories";
 import { momentOf } from "@/lib/dates";
 import { findLikeEntries } from "@/lib/lookalikes";
-import { placeIdFor, rememberCategory } from "@/lib/places";
 import {
   adoptMandates,
   amountOn,
@@ -28,40 +25,17 @@ import {
 import { covers, INTERVAL_MONTHS, periodOf } from "@/lib/schedule";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import * as Schemas from "@/lib/schemas";
+import {
+  checkSides,
+  resolveMoney,
+  resolvePlace,
+  sidePurpose,
+} from "@/lib/sides";
 import type { CurrentUser } from "@/lib/sessions";
 import { requireUser } from "@/middleware/auth";
 import { validate } from "@/middleware/validate";
 import type { AppEnv } from "@/types/app-env";
-import type {
-  AccountPurpose,
-  CurrencyCode,
-  Transaction,
-  TransactionKind,
-} from "@/types/responses";
-
-/** A side's purpose; `null` without its account (the outside world). */
-const sidePurpose = z
-  .enum(accountPurpose.enumValues, { error: "errors.accountPurpose" })
-  .nullish()
-  .transform((value) => value ?? null);
-
-/** Checks one side: an account needs its purpose (400 `errors.accountPurpose` at `path`); the outside world has none. */
-function withPurpose(
-  accountId: string | null,
-  purpose: AccountPurpose | null,
-  ctx: z.RefinementCtx<unknown>,
-  path: string,
-): AccountPurpose | null {
-  if (accountId === null) return null;
-  if (purpose === null) {
-    ctx.addIssue({
-      code: "custom",
-      message: "errors.accountPurpose",
-      path: [path],
-    });
-  }
-  return purpose;
-}
+import type { Transaction } from "@/types/responses";
 
 /**
  * Each side is an account and one of its purposes, or (account left out)
@@ -126,42 +100,7 @@ const transactionSchema = z
      */
     plannedLast: z.boolean({ error: "errors.plannedLast" }).optional(),
   })
-  .transform((t, ctx) => {
-    const fromPurpose = withPurpose(
-      t.fromAccountId,
-      t.fromPurpose,
-      ctx,
-      "fromPurpose",
-    );
-    const toPurpose = withPurpose(t.toAccountId, t.toPurpose, ctx, "toPurpose");
-    if (t.fromAccountId === null && t.toAccountId === null) {
-      ctx.addIssue({
-        code: "custom",
-        message: "errors.account",
-        path: ["toAccountId"],
-      });
-    } else if (t.fromAccountId === t.toAccountId && fromPurpose === toPurpose) {
-      ctx.addIssue({
-        code: "custom",
-        message: "errors.sameTransferSide",
-        path: ["toAccountId"],
-      });
-    }
-    const kind: TransactionKind =
-      t.fromAccountId === null
-        ? "income"
-        : t.toAccountId === null
-          ? "expense"
-          : "transfer";
-    if (kind !== "transfer" && t.categoryId === null) {
-      ctx.addIssue({
-        code: "custom",
-        message: "errors.category",
-        path: ["categoryId"],
-      });
-    }
-    return { ...t, fromPurpose, toPurpose, kind };
-  });
+  .transform(checkSides);
 
 type TransactionBody = z.output<typeof transactionSchema>;
 
@@ -214,52 +153,17 @@ type TransactionRoutesParams = {
  * (`plannedFromHere`), or its period made the last (`plannedLast`).
  */
 export function createTransactionRoutes({ db }: TransactionRoutesParams) {
-  /**
-   * Throws unless the group, the sides' accounts and purposes and (for
-   * income and expenses) the category are usable. When editing, the
-   * transaction's own category stays allowed even if the admin has hidden it
-   * since. Answers with the currency and category (`null` for a transfer).
-   */
-  async function resolve(
+  const resolve = (
     user: CurrentUser,
     body: TransactionBody,
     existing?: { categoryId: string | null },
-  ): Promise<{ currency: CurrencyCode; category: WorkspaceCategory | null }> {
-    await assertUsableGroup(db, user, body.groupId);
-    // Without rates yet, money cannot change currency on the way.
-    const currency = await recordCurrency(db, {
-      workspaceId: user.workspaceId,
-      sides: [
-        { accountId: body.fromAccountId, purpose: body.fromPurpose ?? "" },
-        { accountId: body.toAccountId, purpose: body.toPurpose ?? "" },
-      ],
-      requested: body.currency,
-    });
-    if (body.kind === "transfer") return { currency, category: null };
-    const category = await assertUsableCategory(
-      db,
-      user.workspaceId,
-      body.categoryId!,
-      existing?.categoryId,
-      body.kind,
-    );
-    return { currency, category };
-  }
+  ) => resolveMoney(db, user, body, existing);
 
-  /**
-   * The id of the place named in the body, made when new; `null` for none
-   * and for a transfer. A place without a category of the kind takes this one.
-   */
-  async function resolvePlace(
+  const resolveTransactionPlace = (
     user: CurrentUser,
     body: TransactionBody,
     category: WorkspaceCategory | null,
-  ): Promise<string | null> {
-    if (category === null) return null;
-    const placeId = await placeIdFor(db, user.workspaceId, body.place);
-    if (placeId) await rememberCategory(db, placeId, category);
-    return placeId;
-  }
+  ) => resolvePlace(db, user.workspaceId, body.place, category);
 
   /** What the table stores of the body: no derived kind, nor fields that are not columns. */
   const stored = ({
@@ -481,7 +385,7 @@ export function createTransactionRoutes({ db }: TransactionRoutesParams) {
         }
         const owner =
           (await chosenUserId(db, user, body.userId, body.groupId)) ?? user.id;
-        const placeId = await resolvePlace(user, body, category);
+        const placeId = await resolveTransactionPlace(user, body, category);
         // Unless marked, an occurrence of a planned payment it matches.
         const plannedPaymentId =
           typeof body.plannedInterval === "number"
@@ -524,7 +428,7 @@ export function createTransactionRoutes({ db }: TransactionRoutesParams) {
         // Keeps the user unless the admin picked another one.
         const owner = await chosenUserId(db, user, body.userId, body.groupId);
         await keepEtfSplit(existing.id, body);
-        const placeId = await resolvePlace(user, body, category);
+        const placeId = await resolveTransactionPlace(user, body, category);
         // The form shows a transaction's day and (when exact) the time it was
         // completed. Unless those changed, it keeps its moments, so an
         // imported one keeps both of its own.

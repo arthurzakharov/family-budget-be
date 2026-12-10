@@ -11,10 +11,17 @@ import { ApiError } from "@/errors";
 import { assertUsableGroup, recordId } from "@/lib/access";
 import {
   firstTransactionDate,
+  linkMatching,
   plannedLinks,
   unfulfilled,
   withAmountChanges,
 } from "@/lib/planned-payments";
+import {
+  checkSides,
+  resolveMoney,
+  resolvePlace,
+  sidePurpose,
+} from "@/lib/sides";
 import { visibleRecord, visibleTo } from "@/lib/records";
 import { INTERVAL_MONTHS } from "@/lib/schedule";
 import * as Schemas from "@/lib/schemas";
@@ -67,6 +74,43 @@ const paymentSchema = z
     },
   );
 
+/**
+ * A planned payment the admin adds by hand, before any transaction of it (a
+ * new contract, one charged later): where its money moves (see `checkSides`),
+ * its amount and when it is first due (`anchorDate`; it is expected from that
+ * day's period on, every `intervalMonths` months, until `endDate`'s period).
+ */
+const newPaymentSchema = z
+  .object({
+    groupId: Schemas.groupId,
+    fromAccountId: Schemas.sideAccountId,
+    fromPurpose: sidePurpose,
+    toAccountId: Schemas.sideAccountId,
+    toPurpose: sidePurpose,
+    currency: Schemas.currency,
+    categoryId: z
+      .string({ error: "errors.category" })
+      .nullish()
+      .transform((value) => value ?? null),
+    /** The place's name; a new name makes a new place. */
+    place: Schemas.placeName,
+    amountCents: Schemas.amountCents,
+    note: Schemas.note,
+    anchorDate: Schemas.date(),
+    intervalMonths: z.union(
+      INTERVAL_MONTHS.map((months) => z.literal(months)),
+      { error: "errors.interval" },
+    ),
+    endDate: Schemas.date("errors.endDate")
+      .nullish()
+      .transform((value) => value ?? null),
+  })
+  .refine((p) => p.endDate === null || p.endDate >= p.anchorDate, {
+    error: "errors.endDate",
+    path: ["endDate"],
+  })
+  .transform(checkSides);
+
 const upcomingQuery = z.object({
   from: Schemas.date(),
   to: Schemas.date(),
@@ -103,8 +147,8 @@ type Row = { intervalMonths: number } & Omit<
 
 /**
  * Planned payments: phantoms the budget counts on (see `PlannedPayment`).
- * They are made by marking transactions (`POST`/`PUT /transactions`), not
- * here. Reading is for everyone within their groups; changing and deleting
+ * They are made by marking transactions (`POST`/`PUT /transactions`), or by
+ * the admin here before any transaction of theirs. Reading is for everyone within their groups; changing and deleting
  * them is the admin's.
  */
 export function createPlannedPaymentRoutes(db: Db) {
@@ -198,6 +242,50 @@ export function createPlannedPaymentRoutes(db: Db) {
               }),
             ),
           );
+        },
+      )
+      // Adds one by hand; transactions of its periods already there link to it.
+      .post(
+        "/expenses/planned",
+        admin,
+        validate("json", newPaymentSchema),
+        async (c) => {
+          const body = c.req.valid("json");
+          const user = c.var.user;
+          const { currency, category } = await resolveMoney(db, user, body);
+          const placeId = await resolvePlace(
+            db,
+            user.workspaceId,
+            body.place,
+            category,
+          );
+          const [made] = await db
+            .insert(plannedPayments)
+            .values({
+              workspaceId: user.workspaceId,
+              userId: user.id,
+              groupId: body.groupId,
+              fromAccountId: body.fromAccountId,
+              fromPurpose: body.fromPurpose,
+              toAccountId: body.toAccountId,
+              toPurpose: body.toPurpose,
+              placeId,
+              categoryId: category?.id ?? null,
+              amountCents: body.amountCents,
+              currency,
+              note: body.note,
+              anchorDate: body.anchorDate,
+              // Expected from its first due day's period, not before.
+              startDate: body.anchorDate,
+              intervalMonths: body.intervalMonths,
+              endDate: body.endDate,
+            })
+            .returning({ id: plannedPayments.id });
+          await linkMatching(db, user.workspaceId, made!.id);
+          const [payment] = await withLinks([
+            await findPayment(user, made!.id),
+          ]);
+          return c.json<PlannedPayment>(payment!, 201);
         },
       )
       // Changes what is still expected; linked transactions stay as they are.
