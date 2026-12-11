@@ -504,6 +504,25 @@ export type WealthSettings = {
   parts: WealthPart[];
 };
 
+/** The money pages whose foldable sections a user can lay out. */
+export type LayoutPage = "moneyFlow" | "deposit" | "etf" | "crypto";
+
+/** How one money page lays out its foldable sections. */
+export type PageLayout = {
+  /** Section ids, first to last; the frontend knows which sections a page has. */
+  order: string[];
+  /** Several sections open at once, or opening one folds the other. */
+  multiple: boolean;
+  /** Whether the first section is open when the page opens. */
+  firstOpen: boolean;
+};
+
+/**
+ * A user's own page layouts, on every device they use. Pages they never
+ * changed are left out and get the frontend's defaults.
+ */
+export type PageLayouts = Partial<Record<LayoutPage, PageLayout>>;
+
 /** How many records a bulk delete took away. */
 export type RecordsDeleted = {
   transactions: number;

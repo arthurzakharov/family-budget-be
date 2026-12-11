@@ -28,7 +28,7 @@ import {
   varchar,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
-import type { CurrencyCode, WealthPart } from "@/types/responses";
+import type { CurrencyCode, PageLayouts, WealthPart } from "@/types/responses";
 
 const createdAt = () =>
   timestamp({ withTimezone: true }).notNull().defaultNow();
@@ -133,6 +133,8 @@ export const users = pgTable(
     name: varchar({ length: 100 }).notNull(),
     role: role().notNull(),
     passwordHash: text().notNull(),
+    /** How their money pages lay out their sections (see `PageLayouts`); the defaults at first. */
+    pageLayouts: jsonb().$type<PageLayouts>().notNull().default({}),
     createdAt: createdAt(),
   },
   (table) => [index("users_workspace_id_idx").on(table.workspaceId)],
