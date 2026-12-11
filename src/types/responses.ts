@@ -360,6 +360,10 @@ export type Place = {
   incomeCategoryId: string | null;
   /** How many entries name this place (in all groups). */
   entryCount: number;
+  /** How many of them are expenses. */
+  expenseCount: number;
+  /** How many of them are income. */
+  incomeCount: number;
   /** How many of them have no category yet; giving the place one fills them in. */
   uncategorizedCount: number;
 };

@@ -10,7 +10,7 @@ const named = (workspaceId: string, name: string) =>
     sql`lower(${places.name}) = lower(${name})`,
   );
 
-/** The workspace's places by name, each with how many transactions name it. */
+/** The workspace's places by name, each with how many transactions name it, in all and by kind. */
 export async function listPlaces(
   db: Db,
   workspaceId: string,
@@ -22,6 +22,14 @@ export async function listPlaces(
       expenseCategoryId: places.expenseCategoryId,
       incomeCategoryId: places.incomeCategoryId,
       entryCount: count(transactions.id),
+      expenseCount:
+        sql<number>`count(${transactions.id}) filter (where ${transactions.kind} = 'expense')`.mapWith(
+          Number,
+        ),
+      incomeCount:
+        sql<number>`count(${transactions.id}) filter (where ${transactions.kind} = 'income')`.mapWith(
+          Number,
+        ),
       uncategorizedCount:
         sql<number>`count(${transactions.id}) filter (where ${transactions.categoryId} is null)`.mapWith(
           Number,

@@ -72,6 +72,8 @@ describe("places on entries", () => {
         expenseCategoryId: "groceries",
         incomeCategoryId: "refunds",
         entryCount: 3,
+        expenseCount: 2,
+        incomeCount: 1,
         uncategorizedCount: 0,
       },
     ]);
@@ -149,6 +151,8 @@ describe("managing places", () => {
         expenseCategoryId: "health",
         incomeCategoryId: null,
         entryCount: 0,
+        expenseCount: 0,
+        incomeCount: 0,
         uncategorizedCount: 0,
       },
     ]);
@@ -218,6 +222,8 @@ describe("managing places", () => {
         expenseCategoryId: "restaurants",
         incomeCategoryId: null,
         entryCount: 1,
+        expenseCount: 1,
+        incomeCount: 0,
         uncategorizedCount: 0,
       },
     ]);
@@ -261,6 +267,8 @@ describe("managing places", () => {
         expenseCategoryId: "groceries",
         incomeCategoryId: "refunds",
         entryCount: 2,
+        expenseCount: 1,
+        incomeCount: 1,
         uncategorizedCount: 0,
       },
     ]);
