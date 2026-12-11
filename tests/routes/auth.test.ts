@@ -48,6 +48,7 @@ describe("auth", () => {
         groupIds: [],
         avatarVersion: null,
       },
+      adminVerified: true,
     });
     expect(await browser.json("GET", "/auth/status")).toEqual(status);
   });
@@ -161,7 +162,11 @@ describe("auth", () => {
       userId: ws.users.contributor.id,
       password: PASSWORD,
     });
-    expect(picked).toEqual({ stage: "user", user: ws.users.contributor });
+    expect(picked).toEqual({
+      stage: "user",
+      user: ws.users.contributor,
+      adminVerified: false,
+    });
   });
 
   test("login rejects a wrong email or password", async () => {
@@ -220,6 +225,144 @@ describe("auth", () => {
     expect((await anonymous.request("POST", "/auth/switch-user")).status).toBe(
       401,
     );
+  });
+
+  test("switching needs the other user's password without the admin's", async () => {
+    const ws = await setupWorkspace(db);
+
+    for (const password of [undefined, "wrong-password"]) {
+      const res = await ws.viewer.request("POST", "/auth/switch", {
+        userId: ws.users.contributor.id,
+        ...(password && { password }),
+      });
+      expect(res.status).toBe(401);
+      expect(await res.json()).toMatchObject({
+        code: "errors.invalidCredentials",
+      });
+    }
+    // Still the viewer.
+    expect(await ws.viewer.json("GET", "/auth/status")).toMatchObject({
+      user: { id: ws.users.viewer.id },
+    });
+
+    const switched = await ws.viewer.json("POST", "/auth/switch", {
+      userId: ws.users.contributor.id,
+      password: PASSWORD,
+    });
+    expect(switched).toEqual({
+      stage: "user",
+      user: ws.users.contributor,
+      adminVerified: false,
+    });
+    expect(await ws.viewer.json("GET", "/auth/status")).toEqual(switched);
+  });
+
+  test("a device the admin's password was entered on switches freely", async () => {
+    const ws = await setupWorkspace(db);
+
+    // Switching to the admin with their password marks the device.
+    expect(
+      await ws.viewer.json("POST", "/auth/switch", {
+        userId: ws.users.admin.id,
+        password: PASSWORD,
+      }),
+    ).toEqual({ stage: "user", user: ws.users.admin, adminVerified: true });
+
+    // Then to anyone and back, without passwords.
+    for (const user of [ws.users.other, ws.users.viewer, ws.users.admin]) {
+      expect(
+        await ws.viewer.json("POST", "/auth/switch", { userId: user.id }),
+      ).toEqual({ stage: "user", user, adminVerified: true });
+    }
+
+    // Other devices are not marked.
+    expect(
+      (
+        await ws.contributor.request("POST", "/auth/switch", {
+          userId: ws.users.admin.id,
+        })
+      ).status,
+    ).toBe(401);
+  });
+
+  test("logging in as the admin marks the device", async () => {
+    const ws = await setupWorkspace(db);
+    const browser = new Browser(ws.app);
+    await browser.json("POST", "/auth/login", {
+      email: ws.email,
+      password: PASSWORD,
+    });
+
+    expect(
+      await browser.json("POST", "/auth/user-login", {
+        userId: ws.users.admin.id,
+        password: PASSWORD,
+      }),
+    ).toMatchObject({ adminVerified: true });
+    await browser.json("POST", "/auth/switch", { userId: ws.users.viewer.id });
+
+    // Picking a user again on the login screen keeps the mark.
+    await browser.json("POST", "/auth/switch-user");
+    expect(
+      await browser.json("POST", "/auth/user-login", {
+        userId: ws.users.viewer.id,
+        password: PASSWORD,
+      }),
+    ).toMatchObject({ adminVerified: true });
+  });
+
+  test("switching needs a picked user and an existing target", async () => {
+    const ws = await setupWorkspace(db);
+    const body = { userId: ws.users.admin.id, password: PASSWORD };
+
+    const anonymous = new Browser(ws.app);
+    expect((await anonymous.request("POST", "/auth/switch", body)).status).toBe(
+      401,
+    );
+    const unlocked = new Browser(ws.app);
+    await unlocked.json("POST", "/auth/login", {
+      email: ws.email,
+      password: PASSWORD,
+    });
+    expect((await unlocked.request("POST", "/auth/switch", body)).status).toBe(
+      401,
+    );
+    const missing = await ws.admin.request("POST", "/auth/switch", {
+      userId: crypto.randomUUID(),
+    });
+    expect(missing.status).toBe(401);
+  });
+
+  test("a new admin password unmarks the other devices", async () => {
+    const ws = await setupWorkspace(db);
+    await ws.viewer.json("POST", "/auth/switch", {
+      userId: ws.users.admin.id,
+      password: PASSWORD,
+    });
+    await ws.viewer.json("POST", "/auth/switch", {
+      userId: ws.users.viewer.id,
+    });
+
+    const changed = await ws.admin.request("POST", "/auth/password", {
+      current: PASSWORD,
+      next: "new-secret",
+    });
+    expect(changed.status).toBe(204);
+
+    expect(await ws.viewer.json("GET", "/auth/status")).toMatchObject({
+      adminVerified: false,
+    });
+    expect(
+      (
+        await ws.viewer.request("POST", "/auth/switch", {
+          userId: ws.users.admin.id,
+        })
+      ).status,
+    ).toBe(401);
+    // The admin's own device stays marked.
+    expect(await ws.admin.json("GET", "/auth/status")).toMatchObject({
+      adminVerified: true,
+    });
   });
 
   test("logout ends the session and clears the cookie", async () => {

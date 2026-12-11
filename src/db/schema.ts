@@ -189,6 +189,11 @@ export const sessions = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     userId: uuid().references(() => users.id, { onDelete: "set null" }),
+    /**
+     * The admin's password was entered in this session (on this device), so it
+     * switches to any user without their password.
+     */
+    adminVerified: boolean().default(false).notNull(),
     expiresAt: timestamp({ withTimezone: true }).notNull(),
   },
   (table) => [index("sessions_expires_at_idx").on(table.expiresAt)],

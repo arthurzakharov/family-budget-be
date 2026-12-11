@@ -18,7 +18,7 @@ const codeOf = async (res: Response): Promise<string | undefined> =>
   ((await res.json()) as ErrorResponse).code;
 
 describe("members", () => {
-  test("every user sees names and roles of the workspace", async () => {
+  test("every user sees names, roles and groups of the workspace", async () => {
     const ws = await setupWorkspace(db);
 
     const members = await ws.viewer.json("GET", "/members");
@@ -28,24 +28,28 @@ describe("members", () => {
         id: ws.users.admin.id,
         name: "Admin",
         role: "admin",
+        groupIds: [],
         avatarVersion: null,
       },
       {
         id: ws.users.contributor.id,
         name: "Vera",
         role: "contributor",
+        groupIds: [ws.g1.id],
         avatarVersion: null,
       },
       {
         id: ws.users.viewer.id,
         name: "Kid",
         role: "viewer",
+        groupIds: [ws.g1.id],
         avatarVersion: null,
       },
       {
         id: ws.users.other.id,
         name: "Dad",
         role: "contributor",
+        groupIds: [ws.g2.id],
         avatarVersion: null,
       },
     ]);

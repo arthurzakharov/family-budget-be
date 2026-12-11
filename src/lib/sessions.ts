@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt } from "drizzle-orm";
+import { and, eq, inArray, lt, ne } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { sessions, userAvatars, userGroups, users } from "@/db/schema";
 import type { PublicUser, Role } from "@/types/responses";
@@ -11,6 +11,8 @@ export type Session = {
   workspaceId: string;
   /** `null` until a user is picked in the second login step. */
   userId: string | null;
+  /** The admin's password was entered in this session: it switches users freely. */
+  adminVerified: boolean;
 };
 
 /** The logged-in user, with what access checks need. */
@@ -22,10 +24,19 @@ export type CurrentUser = PublicUser & {
 /** Starts a login; expired sessions are dropped whenever a new one is created. */
 export async function createSession(
   db: Db,
-  { workspaceId, userId }: Omit<Session, "token">,
+  {
+    workspaceId,
+    userId,
+    adminVerified = false,
+  }: Omit<Session, "token" | "adminVerified"> & { adminVerified?: boolean },
 ): Promise<Session> {
   const now = new Date();
-  const session = { token: crypto.randomUUID(), workspaceId, userId };
+  const session = {
+    token: crypto.randomUUID(),
+    workspaceId,
+    userId,
+    adminVerified,
+  };
   await db.delete(sessions).where(lt(sessions.expiresAt, now));
   await db.insert(sessions).values({
     ...session,
@@ -45,6 +56,7 @@ export async function findSession(
       token: sessions.token,
       workspaceId: sessions.workspaceId,
       userId: sessions.userId,
+      adminVerified: sessions.adminVerified,
       expiresAt: sessions.expiresAt,
     })
     .from(sessions)
@@ -54,16 +66,45 @@ export async function findSession(
     token: session.token,
     workspaceId: session.workspaceId,
     userId: session.userId,
+    adminVerified: session.adminVerified,
   };
 }
 
-/** Picks (or, with `null`, un-picks) the session's user. */
+/**
+ * Picks (or, with `null`, un-picks) the session's user. `adminVerified: true`
+ * records that the admin's password was entered; leaving it out keeps the
+ * session's flag as it was.
+ */
 export async function setSessionUser(
   db: Db,
   token: string,
   userId: string | null,
+  { adminVerified }: { adminVerified?: true } = {},
 ): Promise<void> {
-  await db.update(sessions).set({ userId }).where(eq(sessions.token, token));
+  await db
+    .update(sessions)
+    .set({ userId, ...(adminVerified && { adminVerified }) })
+    .where(eq(sessions.token, token));
+}
+
+/**
+ * Forgets the admin's password on every other device of the workspace, e.g.
+ * once the admin has changed it.
+ */
+export async function revokeAdminVerification(
+  db: Db,
+  workspaceId: string,
+  exceptToken: string,
+): Promise<void> {
+  await db
+    .update(sessions)
+    .set({ adminVerified: false })
+    .where(
+      and(
+        eq(sessions.workspaceId, workspaceId),
+        ne(sessions.token, exceptToken),
+      ),
+    );
 }
 
 export async function deleteSession(db: Db, token: string): Promise<void> {

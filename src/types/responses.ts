@@ -48,7 +48,10 @@ export type PublicUser = {
 };
 
 /** What every logged-in user may know about the others. */
-export type Member = Pick<PublicUser, "id" | "name" | "role" | "avatarVersion">;
+export type Member = Pick<
+  PublicUser,
+  "id" | "name" | "role" | "groupIds" | "avatarVersion"
+>;
 
 /** The workspace the family logs in to (step 1 of logging in). */
 export type Workspace = {
@@ -61,7 +64,15 @@ export type AuthStatus =
   | { stage: "none" }
   /** The workspace is unlocked; a user still has to be picked. */
   | { stage: "workspace"; users: Pick<PublicUser, "id" | "name">[] }
-  | { stage: "user"; user: PublicUser };
+  | {
+      stage: "user";
+      user: PublicUser;
+      /**
+       * The admin's password was entered on this device: switching to another
+       * user (`POST /auth/switch`) needs no password.
+       */
+      adminVerified: boolean;
+    };
 
 /** Who money belongs to, e.g. "Family" or "Father". */
 export type Group = {

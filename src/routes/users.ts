@@ -92,10 +92,11 @@ export function createUserRoutes(db: Db) {
       .get("/members", requireUser(db), async (c) =>
         c.json<Member[]>(
           (await listWorkspaceUsers(db, c.var.user.workspaceId)).map(
-            ({ id, name, role, avatarVersion }) => ({
+            ({ id, name, role, groupIds, avatarVersion }) => ({
               id,
               name,
               role,
+              groupIds,
               avatarVersion,
             }),
           ),

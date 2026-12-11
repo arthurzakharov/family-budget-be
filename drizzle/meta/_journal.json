@@ -288,6 +288,13 @@
       "when": 1796936562493,
       "tag": "0040_goal_saved",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796988038180,
+      "tag": "0041_admin_verified",
+      "breakpoints": true
     }
   ]
 }

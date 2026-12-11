@@ -18,6 +18,7 @@ import {
   deleteSession,
   findSession,
   listWorkspaceUsers,
+  revokeAdminVerification,
   setSessionUser,
   toPublicUser,
   type Session,
@@ -46,6 +47,12 @@ const userLoginSchema = z.object({
   password: z.string(credentials),
 });
 
+const switchSchema = z.object({
+  userId: z.string(credentials),
+  /** The user's password; not needed once the admin's was entered on this device. */
+  password: z.string(credentials).optional(),
+});
+
 const passwordSchema = z.object({
   current: z.string({ error: "errors.wrongPassword" }),
   next: Schemas.password,
@@ -60,19 +67,37 @@ const workspaceEmailSchema = z.object({
 /**
  * Logging in happens in two steps: unlock the workspace (`/auth/login`), then
  * pick a user and enter their password (`/auth/user-login`). The session lives
- * in an HttpOnly cookie.
+ * in an HttpOnly cookie. Once the admin's password has been entered in a
+ * session, that device switches to any user without a password
+ * (`/auth/switch`) until it logs out.
  */
 export function createAuthRoutes(db: Db, cookie: CookieOptions) {
   async function statusOf(session: Session | null): Promise<AuthStatus> {
     if (!session) return { stage: "none" };
     const all = await listWorkspaceUsers(db, session.workspaceId);
     const user = all.find((u) => u.id === session.userId);
-    if (user) return { stage: "user", user: toPublicUser(user) };
+    if (user) {
+      return {
+        stage: "user",
+        user: toPublicUser(user),
+        adminVerified: isAdminVerified(session, user),
+      };
+    }
     return {
       stage: "workspace",
       users: all.map(({ id, name }) => ({ id, name })),
     };
   }
+
+  /**
+   * Whether the session switches users freely: the admin's password was
+   * entered in it, or the admin is its user (sessions from before the flag
+   * existed get it at their next switch).
+   */
+  const isAdminVerified = (
+    session: Session,
+    current: { role: string } | undefined,
+  ) => session.adminVerified || current?.role === "admin";
 
   /** The workspace with this id; throws if the current workspace password is not `password`. */
   async function verifyWorkspacePassword(id: string, password: string) {
@@ -137,11 +162,13 @@ export function createAuthRoutes(db: Db, cookie: CookieOptions) {
         const session = await createSession(db, {
           workspaceId: admin.workspaceId,
           userId: admin.id,
+          adminVerified: true,
         });
         writeSessionCookie(c, session.token, cookie);
         return c.json<AuthStatus>({
           stage: "user",
           user: toPublicUser({ ...admin, groupIds: [], avatarVersion: null }),
+          adminVerified: true,
         });
       })
       // Step 1: unlock the workspace.
@@ -179,13 +206,54 @@ export function createAuthRoutes(db: Db, cookie: CookieOptions) {
           ) {
             throw new ApiError(401, "errors.invalidCredentials");
           }
-          await setSessionUser(db, session.token, user.id);
+          const isAdmin = user.role === "admin";
+          await setSessionUser(
+            db,
+            session.token,
+            user.id,
+            isAdmin ? { adminVerified: true } : {},
+          );
           return c.json<AuthStatus>({
             stage: "user",
             user: toPublicUser(user),
+            adminVerified: isAdmin || session.adminVerified,
           });
         },
       )
+      // Switches to another user without going back to the login screen: with
+      // their password, or without one once the admin's was entered here.
+      .post("/auth/switch", validate("json", switchSchema), async (c) => {
+        const session = await requireSession(c);
+        if (!session.userId) throw new ApiError(401, "errors.unauthorized");
+        const { userId, password } = c.req.valid("json");
+        const all = await listWorkspaceUsers(db, session.workspaceId);
+        const current = all.find((u) => u.id === session.userId);
+        if (!current) throw new ApiError(401, "errors.unauthorized");
+        const user = all.find((u) => u.id === userId);
+        if (!user) throw new ApiError(401, "errors.invalidCredentials");
+        const free = isAdminVerified(session, current);
+        if (!free) {
+          if (
+            password === undefined ||
+            !(await Bun.password.verify(password, user.passwordHash))
+          ) {
+            throw new ApiError(401, "errors.invalidCredentials");
+          }
+        }
+        // Free switching stays; switching to the admin with their password starts it.
+        const adminVerified = free || user.role === "admin";
+        await setSessionUser(
+          db,
+          session.token,
+          user.id,
+          adminVerified ? { adminVerified: true } : {},
+        );
+        return c.json<AuthStatus>({
+          stage: "user",
+          user: toPublicUser(user),
+          adminVerified,
+        });
+      })
       // Back to picking a user; the workspace stays unlocked.
       .post("/auth/switch-user", async (c) => {
         const session = await requireSession(c);
@@ -213,6 +281,14 @@ export function createAuthRoutes(db: Db, cookie: CookieOptions) {
             .update(users)
             .set({ passwordHash: await Bun.password.hash(next) })
             .where(eq(users.id, user.id));
+          // A new admin password: other devices have to be given it again.
+          if (user.role === "admin") {
+            await revokeAdminVerification(
+              db,
+              user.workspaceId,
+              c.var.session.token,
+            );
+          }
           return c.body(null, 204);
         },
       )
