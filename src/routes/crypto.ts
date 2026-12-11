@@ -241,6 +241,20 @@ export function createCryptoRoutes({ db, prices, now }: CryptoRoutesParams) {
       .get("/crypto/coins", reader, async (c) =>
         c.json<CoinSymbol[]>(await coinsOf(c.var.user.workspaceId)),
       )
+      // Coins some record is of, for the admin's coin list; turning one off
+      // leaves its records as they are.
+      .get(
+        "/crypto/coins/in-use",
+        requireUser(db, { admin: true }),
+        async (c) => {
+          const used = await db
+            .selectDistinct({ coin: cryptoTransactions.coin })
+            .from(cryptoTransactions)
+            .where(eq(cryptoTransactions.workspaceId, c.var.user.workspaceId));
+          const coins = new Set(used.map((row) => row.coin));
+          return c.json<CoinSymbol[]>(COINS.filter((coin) => coins.has(coin)));
+        },
+      )
       .put(
         "/crypto/coins",
         requireUser(db, { admin: true }),

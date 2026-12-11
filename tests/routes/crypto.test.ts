@@ -182,6 +182,40 @@ describe("crypto transactions", () => {
     expect(edited.fee).toBe(0.5);
   });
 
+  test("the admin sees which coins records are of, in list order", async () => {
+    const ws = await setupWorkspace(db);
+    expect(await ws.admin.json("GET", "/crypto/coins/in-use")).toEqual([]);
+
+    await ws.contributor.json(
+      "POST",
+      "/crypto/transactions",
+      tx(ws.g1.id, { coin: "ETH" }),
+      201,
+    );
+    await ws.contributor.json(
+      "POST",
+      "/crypto/transactions",
+      tx(ws.g1.id),
+      201,
+    );
+    await ws.contributor.json(
+      "POST",
+      "/crypto/transactions",
+      tx(ws.g1.id),
+      201,
+    );
+    // A coin turned off since stays in use.
+    await ws.admin.json("PUT", "/crypto/coins", { enabled: ["BTC"] });
+
+    expect(await ws.admin.json("GET", "/crypto/coins/in-use")).toEqual([
+      "BTC",
+      "ETH",
+    ]);
+    expect(
+      (await ws.contributor.request("GET", "/crypto/coins/in-use")).status,
+    ).toBe(403);
+  });
+
   test("an edited record keeps its coin even after the admin turns it off", async () => {
     const ws = await setupWorkspace(db);
     const created = await ws.contributor.json<CryptoTransaction>(
