@@ -504,8 +504,8 @@ export type WealthSettings = {
   parts: WealthPart[];
 };
 
-/** The money pages whose foldable sections a user can lay out. */
-export type LayoutPage = "moneyFlow" | "deposit" | "etf" | "crypto";
+/** The money pages a user can lay out, reorder and hide. */
+export type LayoutPage = "moneyFlow" | "budget" | "deposit" | "etf" | "crypto";
 
 /** How one money page lays out its foldable sections. */
 export type PageLayout = {
@@ -519,11 +519,21 @@ export type PageLayout = {
   hidden?: string[];
 };
 
+/** The order of the money pages (in the menu and on the home page), and which ones are hidden. */
+export type PagesLayout = {
+  /** Pages first to last; pages left out go after them, in the default order. */
+  order: LayoutPage[];
+  hidden: LayoutPage[];
+};
+
 /**
- * A user's own page layouts, on every device they use. Pages they never
- * changed are left out and get the frontend's defaults.
+ * A user's own page layouts, on every device they use: each page's sections,
+ * and under `pages` the pages themselves. What they never changed is left out
+ * and gets the frontend's defaults.
  */
-export type PageLayouts = Partial<Record<LayoutPage, PageLayout>>;
+export type PageLayouts = Partial<Record<LayoutPage, PageLayout>> & {
+  pages?: PagesLayout;
+};
 
 /** How many records a bulk delete took away. */
 export type RecordsDeleted = {

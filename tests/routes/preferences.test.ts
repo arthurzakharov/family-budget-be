@@ -50,11 +50,24 @@ describe("page layouts", () => {
     await ws.admin.json<PageLayouts>("PUT", PATH, {
       crypto,
       etf: { order: [], multiple: true, firstOpen: true },
+      budget: { order: ["setAside"], multiple: true, firstOpen: false },
     });
     expect(await ws.admin.json<PageLayouts>("PUT", PATH, { crypto })).toEqual({
       crypto,
     });
     expect(await ws.admin.json<PageLayouts>("GET", PATH)).toEqual({ crypto });
+  });
+
+  test("the pages' own order and the hidden ones, without repeats", async () => {
+    const ws = await setupWorkspace(db);
+    const saved = await ws.admin.json<PageLayouts>("PUT", PATH, {
+      pages: { order: ["budget", "crypto", "budget"], hidden: ["etf", "etf"] },
+    });
+    const expected: PageLayouts = {
+      pages: { order: ["budget", "crypto"], hidden: ["etf"] },
+    };
+    expect(saved).toEqual(expected);
+    expect(await ws.admin.json<PageLayouts>("GET", PATH)).toEqual(expected);
   });
 
   test("not for viewers", async () => {
@@ -66,10 +79,12 @@ describe("page layouts", () => {
   test("only known pages, in the expected shape", async () => {
     const ws = await setupWorkspace(db);
     for (const body of [
-      { budget: { order: [], multiple: false, firstOpen: true } },
+      { home: { order: [], multiple: false, firstOpen: true } },
       { etf: { order: ["stats"], multiple: "yes", firstOpen: true } },
       { etf: { order: ["x".repeat(51)], multiple: false, firstOpen: true } },
       { etf: { multiple: false, firstOpen: true } },
+      { pages: { order: ["home"], hidden: [] } },
+      { pages: { order: [] } },
       { etf: { order: [], multiple: false, firstOpen: true, hidden: "x" } },
     ]) {
       const wrong = await ws.admin.request("PUT", PATH, body);

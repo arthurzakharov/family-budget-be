@@ -10,6 +10,7 @@ import type { LayoutPage, PageLayouts } from "@/types/responses";
 
 const LAYOUT_PAGES = [
   "moneyFlow",
+  "budget",
   "deposit",
   "etf",
   "crypto",
@@ -39,11 +40,25 @@ const layoutSchema = z.object(
   { error: ERROR },
 );
 
-// Only the known pages, each one optional; anything else is refused.
+const pageIds = z
+  .array(z.enum(LAYOUT_PAGES, { error: ERROR }), { error: ERROR })
+  .max(LAYOUT_PAGES.length * 2, { error: ERROR })
+  .transform((pages) => [...new Set(pages)]);
+
+const pagesSchema = z.object(
+  { order: pageIds, hidden: pageIds },
+  { error: ERROR },
+);
+
+// Only the known pages, each one optional, and the pages' own order; anything
+// else is refused.
 const layoutsSchema = z.strictObject(
-  Object.fromEntries(
-    LAYOUT_PAGES.map((page) => [page, layoutSchema.optional()]),
-  ) as Record<LayoutPage, z.ZodOptional<typeof layoutSchema>>,
+  {
+    ...(Object.fromEntries(
+      LAYOUT_PAGES.map((page) => [page, layoutSchema.optional()]),
+    ) as Record<LayoutPage, z.ZodOptional<typeof layoutSchema>>),
+    pages: pagesSchema.optional(),
+  },
   { error: ERROR },
 );
 
