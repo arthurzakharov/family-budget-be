@@ -64,15 +64,15 @@ const layoutsSchema = z.strictObject(
 
 /**
  * The logged-in user's own page layouts (see `PageLayouts`), so they follow
- * them to every device. Viewers can't change how pages look, so neither route
- * is for them.
+ * them to every device. They are only about how the app looks to that user,
+ * so anyone can change theirs, viewers too.
  */
 export function createPreferenceRoutes(db: Db) {
-  const editor = requireUser(db, { edit: true });
+  const user = requireUser(db);
 
   return (
     new Hono<AppEnv>()
-      .get("/preferences/page-layouts", editor, async (c) => {
+      .get("/preferences/page-layouts", user, async (c) => {
         const [row] = await db
           .select({ pageLayouts: users.pageLayouts })
           .from(users)
@@ -82,7 +82,7 @@ export function createPreferenceRoutes(db: Db) {
       // Replaces them all; a page left out goes back to the defaults.
       .put(
         "/preferences/page-layouts",
-        editor,
+        user,
         validate("json", layoutsSchema),
         async (c) => {
           const body = c.req.valid("json");

@@ -70,10 +70,15 @@ describe("page layouts", () => {
     expect(await ws.admin.json<PageLayouts>("GET", PATH)).toEqual(expected);
   });
 
-  test("not for viewers", async () => {
+  test("viewers keep their own too", async () => {
     const ws = await setupWorkspace(db);
-    expect((await ws.viewer.request("GET", PATH)).status).toBe(403);
-    expect((await ws.viewer.request("PUT", PATH, {})).status).toBe(403);
+    const layouts: PageLayouts = {
+      pages: { order: ["budget"], hidden: ["etf"] },
+    };
+    expect(await ws.viewer.json<PageLayouts>("PUT", PATH, layouts)).toEqual(
+      layouts,
+    );
+    expect(await ws.viewer.json<PageLayouts>("GET", PATH)).toEqual(layouts);
   });
 
   test("only known pages, in the expected shape", async () => {
