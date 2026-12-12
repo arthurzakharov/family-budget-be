@@ -515,6 +515,8 @@ export type PageLayout = {
   multiple: boolean;
   /** Whether the first section is open when the page opens. */
   firstOpen: boolean;
+  /** Section ids the user hid; missing in layouts saved before sections could be hidden. */
+  hidden?: string[];
 };
 
 /**

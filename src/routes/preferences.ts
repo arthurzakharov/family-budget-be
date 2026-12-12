@@ -17,23 +17,24 @@ const LAYOUT_PAGES = [
 
 const ERROR = "errors.pageLayouts";
 
+// Which ids a page has is the frontend's business; this only keeps them small.
+const sectionIds = z
+  .array(
+    z
+      .string({ error: ERROR })
+      .min(1, { error: ERROR })
+      .max(50, { error: ERROR }),
+    { error: ERROR },
+  )
+  .max(30, { error: ERROR })
+  .transform((ids) => [...new Set(ids)]);
+
 const layoutSchema = z.object(
   {
-    // Which ids a page has is the frontend's business; this only keeps them small.
-    order: z
-      .array(
-        z
-          .string({ error: ERROR })
-          .min(1, { error: ERROR })
-          .max(50, { error: ERROR }),
-        {
-          error: ERROR,
-        },
-      )
-      .max(30, { error: ERROR })
-      .transform((ids) => [...new Set(ids)]),
+    order: sectionIds,
     multiple: z.boolean({ error: ERROR }),
     firstOpen: z.boolean({ error: ERROR }),
+    hidden: sectionIds.optional(),
   },
   { error: ERROR },
 );

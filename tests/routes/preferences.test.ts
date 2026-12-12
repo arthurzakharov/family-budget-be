@@ -25,10 +25,16 @@ describe("page layouts", () => {
         order: ["rates", "stats", "rates"],
         multiple: true,
         firstOpen: false,
+        hidden: ["payouts", "payouts"],
       },
     });
     const expected: PageLayouts = {
-      deposit: { order: ["rates", "stats"], multiple: true, firstOpen: false },
+      deposit: {
+        order: ["rates", "stats"],
+        multiple: true,
+        firstOpen: false,
+        hidden: ["payouts"],
+      },
     };
     expect(saved).toEqual(expected);
     expect(await ws.contributor.json<PageLayouts>("GET", PATH)).toEqual(
@@ -64,6 +70,7 @@ describe("page layouts", () => {
       { etf: { order: ["stats"], multiple: "yes", firstOpen: true } },
       { etf: { order: ["x".repeat(51)], multiple: false, firstOpen: true } },
       { etf: { multiple: false, firstOpen: true } },
+      { etf: { order: [], multiple: false, firstOpen: true, hidden: "x" } },
     ]) {
       const wrong = await ws.admin.request("PUT", PATH, body);
       expect(wrong.status).toBe(400);
